@@ -1,0 +1,297 @@
+//! End-to-end test of the NSS backend: a temporary NSS database with keys
+//! generated *inside* NSS (certutil), the real binary in plugin mode, and a
+//! server that requires the client certificate.
+//!
+//! Needs `certutil` (nss-tools / libnss3-tools) on PATH or in $NSS_TOOLS_DIR.
+//! Without it the test is skipped, unless REQUIRE_NSS_E2E=1 (set in CI).
+#![cfg(all(unix, not(target_os = "macos")))]
+
+mod support;
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+
+use rustls::SignatureScheme::{self, *};
+use rustls::pki_types::CertificateDer;
+
+use support::{TLS12, TLS13, TestPki, TestServer, all_schemes};
+
+const BINARY: &str = env!("CARGO_BIN_EXE_sap-http-session-initializer");
+const JAKUB_RSA: &str = "CN=Jakub the Victorious, O=Philosophers of Linux";
+const JAKUB_EC: &str = "CN=Jakub the Calisthenics Master, O=sapcli Fans";
+
+fn certutil() -> Option<PathBuf> {
+    let dirs = std::env::var_os("NSS_TOOLS_DIR")
+        .into_iter()
+        .chain(std::env::var_os("PATH"))
+        .flat_map(|paths| std::env::split_paths(&paths).collect::<Vec<_>>());
+    for dir in dirs {
+        let candidate = dir.join("certutil");
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    if std::env::var_os("REQUIRE_NSS_E2E").is_some_and(|v| v == "1") {
+        panic!("certutil not found but REQUIRE_NSS_E2E=1");
+    }
+    eprintln!("SKIPPED: certutil not found (install nss-tools / libnss3-tools)");
+    None
+}
+
+/// A temporary NSS database with an RSA and an EC identity.
+struct NssDb {
+    dir: tempfile::TempDir,
+    certutil: PathBuf,
+    password_file: Option<PathBuf>,
+}
+
+impl NssDb {
+    fn new(certutil: PathBuf, password: Option<&str>) -> NssDb {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("db")).unwrap();
+        let password_file = password.map(|password| {
+            let path = dir.path().join("password");
+            std::fs::write(&path, format!("{password}\n")).unwrap();
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+            path
+        });
+        let noise = dir.path().join("noise");
+        let mut random = vec![0u8; 2048];
+        ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut random).unwrap();
+        std::fs::write(&noise, random).unwrap();
+
+        let db = NssDb {
+            dir,
+            certutil,
+            password_file,
+        };
+        let pw_args = db.password_args();
+        let mut init = vec!["-N"];
+        if pw_args.is_empty() {
+            init.push("--empty-password");
+        }
+        db.run(&[init, pw_args.clone()].concat());
+        let noise = noise.to_str().unwrap();
+        db.run(
+            &[
+                vec![
+                    "-S",
+                    "-n",
+                    "jakub-rsa",
+                    "-s",
+                    JAKUB_RSA,
+                    "-x",
+                    "-t",
+                    ",,",
+                    "-k",
+                    "rsa",
+                    "-g",
+                    "2048",
+                    "-z",
+                    noise,
+                    "-v",
+                    "12",
+                ],
+                pw_args.clone(),
+            ]
+            .concat(),
+        );
+        db.run(
+            &[
+                vec![
+                    "-S", "-n", "jakub-ec", "-s", JAKUB_EC, "-x", "-t", ",,", "-k", "ec", "-q",
+                    "nistp256", "-z", noise, "-v", "12",
+                ],
+                pw_args,
+            ]
+            .concat(),
+        );
+        db
+    }
+
+    fn password_args(&self) -> Vec<&str> {
+        match &self.password_file {
+            Some(file) => vec!["-f", file.to_str().unwrap()],
+            None => vec![],
+        }
+    }
+
+    fn spec(&self) -> String {
+        format!("sql:{}", self.dir.path().join("db").display())
+    }
+
+    fn run(&self, args: &[&str]) -> Vec<u8> {
+        let spec = self.spec();
+        let output = Command::new(&self.certutil)
+            .args(args)
+            .args(["-d", &spec])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "certutil {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output.stdout
+    }
+
+    fn cert(&self, nickname: &str) -> CertificateDer<'static> {
+        CertificateDer::from(self.run(&["-L", "-n", nickname, "-r"]))
+    }
+}
+
+fn plugin(request: &serde_json::Value) -> Output {
+    let mut child = Command::new(BINARY)
+        .env_remove("HTTPS_PROXY")
+        .env_remove("https_proxy")
+        .env_remove("ALL_PROXY")
+        .env_remove("all_proxy")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(request.to_string().as_bytes())
+        .unwrap();
+    child.wait_with_output().unwrap()
+}
+
+fn request(db: &NssDb, server: &TestServer, ca: &Path, subject: &str) -> serde_json::Value {
+    let mut parameters = serde_json::json!({"nss_db": db.spec(), "cert_subject": subject});
+    if let Some(file) = &db.password_file {
+        parameters["nss_password_file"] = file.to_str().unwrap().into();
+    }
+    serde_json::json!({
+        "connection": {
+            "proto": "https", "ashost": "127.0.0.1", "port": server.port.to_string(),
+            "client": "100", "type": "adt", "path": "/sap/bc/adt/discovery",
+            "verify": true, "ssl_server_cert": ca.to_str().unwrap()
+        },
+        "parameters": parameters
+    })
+}
+
+fn assert_cookies(output: &Output) {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "plugin failed:\n{stderr}");
+    let response: serde_json::Value = serde_json::from_slice(&output.stdout)
+        .unwrap_or_else(|e| panic!("stdout is not JSON ({e}):\n{stderr}"));
+    assert_eq!(response["content"]["type"], "cookie");
+    assert_eq!(
+        response["content"]["cookies"][0],
+        serde_json::json!({"name": "SAP_SESSIONID_FAB_100", "value": "VICTORIOUS=",
+                           "path": "/", "secure": true})
+    );
+    assert_eq!(response["content"]["cookies"][1]["name"], "sap-usercontext");
+    // No secrets on stderr.
+    assert!(!stderr.contains("VICTORIOUS"), "{stderr}");
+}
+
+fn handshake(
+    db: &NssDb,
+    nickname: &str,
+    subject: &str,
+    schemes: &[SignatureScheme],
+    versions: &[&'static rustls::SupportedProtocolVersion],
+    expected_scheme: SignatureScheme,
+) {
+    let pki = TestPki::new("Jakub's Fantastic Test CA");
+    let ca = pki.write_ca(db.dir.path());
+    let client_cert = db.cert(nickname);
+    let server = TestServer::start(&pki, client_cert.clone(), schemes, versions);
+
+    let output = plugin(&request(db, &server, &ca, subject));
+    assert_cookies(&output);
+    let seen = &server.seen()[0];
+    assert_eq!(seen.client_cert.as_deref(), Some(client_cert.as_ref()));
+    assert_eq!(seen.scheme, Some(expected_scheme), "{seen:?}");
+}
+
+#[test]
+fn nss_backend_end_to_end() {
+    let Some(certutil) = certutil() else {
+        return;
+    };
+    let db = NssDb::new(certutil, None);
+
+    // list-my-certs prints exactly the cert_subject values.
+    let output = Command::new(BINARY)
+        .args(["list-my-certs", "--nss-db", &db.spec()])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let mut listed: Vec<String> = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .map(String::from)
+        .collect();
+    listed.sort();
+    assert_eq!(listed, vec![JAKUB_EC.to_string(), JAKUB_RSA.to_string()]);
+
+    // RSA: PSS in TLS 1.3, PKCS#1 when a TLS 1.2 server takes only that.
+    handshake(
+        &db,
+        "jakub-rsa",
+        JAKUB_RSA,
+        &all_schemes(),
+        TLS13,
+        RSA_PSS_SHA256,
+    );
+    handshake(
+        &db,
+        "jakub-rsa",
+        JAKUB_RSA,
+        &[RSA_PKCS1_SHA256],
+        TLS12,
+        RSA_PKCS1_SHA256,
+    );
+    // EC: raw r‖s from CKM_ECDSA converted to DER.
+    handshake(
+        &db,
+        "jakub-ec",
+        JAKUB_EC,
+        &all_schemes(),
+        TLS13,
+        ECDSA_NISTP256_SHA256,
+    );
+    handshake(
+        &db,
+        "jakub-ec",
+        JAKUB_EC,
+        &all_schemes(),
+        TLS12,
+        ECDSA_NISTP256_SHA256,
+    );
+}
+
+#[test]
+fn nss_password_file() {
+    let Some(certutil) = certutil() else {
+        return;
+    };
+    let db = NssDb::new(certutil, Some("Jakub-is-VICTORIOUS"));
+    handshake(
+        &db,
+        "jakub-rsa",
+        JAKUB_RSA,
+        &all_schemes(),
+        TLS13,
+        RSA_PSS_SHA256,
+    );
+
+    // A wrong password is reported, and the plugin fails cleanly.
+    std::fs::write(db.password_file.as_ref().unwrap(), "wrong\n").unwrap();
+    let pki = TestPki::new("Jakub's Fantastic Test CA");
+    let ca = pki.write_ca(db.dir.path());
+    let server = TestServer::start(&pki, db.cert("jakub-rsa"), &all_schemes(), TLS13);
+    let output = plugin(&request(&db, &server, &ca, JAKUB_RSA));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success());
+    assert!(stderr.contains("was not accepted"), "{stderr}");
+    assert!(stderr.contains("SEC_ERROR_BAD_PASSWORD"), "{stderr}");
+}

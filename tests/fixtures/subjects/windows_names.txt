@@ -1,0 +1,1 @@
+CN=Jakub the Victorious, E=jakub@thefilaks.net, SERIALNUMBER=JAKUB-42, SN=Filak, G=Jakub, T=Programmer, OU=Calisthenics, O=Philosophers of Linux, L=Prague, S=Bohemia, C=CZ, DC=sapcli, DC=org

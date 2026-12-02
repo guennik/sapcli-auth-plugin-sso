@@ -1,0 +1,1 @@
+CN=Jakub, O=sapcli Fans, OID.0.9.2342.19200300.100.1.1=jakub, OID.2.5.4.97=VATCZ-12345678
