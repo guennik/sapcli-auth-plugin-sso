@@ -1,33 +1,67 @@
 [package]
-name = "sap_http_session_initializer_windows"
+name = "sap-http-session-initializer"
 version = "0.0.5"
 edition = "2024"
+rust-version = "1.85"
 build = "build.rs"
+description = "sapcli auth plugin: open an SAP HTTP session with a client certificate from the OS keystore"
+license = "Apache-2.0"
+
+[lib]
+name = "sap_http_session_initializer"
+path = "src/lib.rs"
+
+[[bin]]
+# Unchanged, so existing sapcli configurations keep working.
+name = "sap-http-session-initializer"
+path = "src/main.rs"
 
 [dependencies]
-tokio = { version = "1", features = ["full"] }
+anyhow = "1"
 clap = { version = "4", features = ["derive"] }
-anyhow = { version = "1" }
-serde_json = { version = "1", features = ["default"] }
-serde = { version = "1", features = ["default", "derive"] }
-chrono = { version = "0", features = ["std", "serde"]}
-native-tls = { version = "0.2" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+cookie = { version = "0.18", features = ["percent-encode"] }
+time = "0.3"
+x509-parser = "0.18"
+
+# Windows: CryptoAPI certificate store + WinHTTP/SChannel (unchanged behaviour).
+[target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = [
-        "Win32_Security_Cryptography",
-        "Win32_Foundation",
-        "Win32_Networking_WinHttp",
-        "Win32_System_Memory",
-        "Win32_System_Diagnostics",
-        "Win32_System_Diagnostics_Debug",
-        "Win32_System_LibraryLoader",
-      ]
-}
-time = { version = "0.3", features = [ "std" ] }
-cookie = { version = "0.18", features = [ "percent-encode" ] }
+    "Win32_Security_Cryptography",
+    "Win32_Foundation",
+    "Win32_Networking_WinHttp",
+    "Win32_System_Memory",
+    "Win32_System_Diagnostics",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_LibraryLoader",
+] }
+
+# macOS and Linux: shared rustls + reqwest transport. The private key never
+# leaves the OS keystore; rustls calls our SigningKey, which forwards to it.
+[target.'cfg(not(windows))'.dependencies]
+# Keep rustls in step with the version reqwest uses (tls_backend_preconfigured).
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+rustls-platform-verifier = "0.7"
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
+tokio = { version = "1", features = ["rt"] }
+ring = "0.17"   # hashing for the NSS signer
+log = "0.4"     # rustls/reqwest diagnostics with --verbose
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# Also honour the static system proxy from System Settings (SCDynamicStore).
+reqwest = { version = "0.13", default-features = false, features = ["system-proxy"] }
+security-framework = "3"
+security-framework-sys = "2"
+core-foundation = "0.10"
+
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+rpassword = "7"   # NSS database password / token PIN, read from /dev/tty
 
 [build-dependencies]
 vergen-gitcl = { version = "9", features = ["build", "cargo"] }
+pkg-config = "0.3"   # unconditional; build.rs decides by the *target* OS
 
-[[bin]]
-name = "sap-http-session-initializer"
-path = "src/main.rs"
+[target.'cfg(not(windows))'.dev-dependencies]
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
+tempfile = "3"

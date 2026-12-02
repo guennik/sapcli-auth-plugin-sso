@@ -1,0 +1,77 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  BIN: sap-http-session-initializer
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --release --locked --target x86_64-pc-windows-msvc
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          # Same file name as before the cross-platform rewrite.
+          path: target/x86_64-pc-windows-msvc/release/sap-http-session-initializer.exe
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
+      - run: |
+          cargo build --release --locked --target aarch64-apple-darwin
+          cargo build --release --locked --target x86_64-apple-darwin
+      - name: Universal binary
+        run: |
+          mkdir dist
+          lipo -create -output "dist/$BIN" \
+            "target/aarch64-apple-darwin/release/$BIN" \
+            "target/x86_64-apple-darwin/release/$BIN"
+          # Ad-hoc signature only. With Developer ID signing + notarization the
+          # keychain "Always Allow" would survive updates (open decision 14.3).
+          codesign --force --sign - "dist/$BIN"
+          tar -C dist -czf "$BIN-${GITHUB_REF_NAME}-macos-universal.tar.gz" "$BIN"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: ${{ env.BIN }}-*-macos-universal.tar.gz
+
+  linux:
+    # The oldest available runner, for glibc compatibility.
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update && sudo apt-get install -y libnss3-dev
+      - run: cargo build --release --locked
+      - run: |
+          tar -C target/release -czf "$BIN-${GITHUB_REF_NAME}-x86_64-linux-gnu.tar.gz" "$BIN"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: ${{ env.BIN }}-*-x86_64-linux-gnu.tar.gz
+
+  release:
+    needs: [windows, macos, linux]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/*
