@@ -3,9 +3,10 @@
 //! directory) use. Every PKCS#11 module registered in the database, such as
 //! OpenSC for smart cards, is visible automatically.
 //!
-//! * Database: the `nss_db` parameter (or `--nss-db`), default
-//!   `sql:$HOME/.pki/nssdb`. Opened read-only, so it can stay open in Firefox
-//!   or Chromium at the same time.
+//! * Database: the `nss_db` parameter (or `--nss-db`). With neither, the
+//!   default is probed on disk like Chromium (M146+): the legacy
+//!   `~/.pki/nssdb` if it exists, else `~/.local/share/pki/nssdb`. Opened
+//!   read-only, so it can stay open in Firefox or Chromium at the same time.
 //! * Password / PIN: asked on the terminal (`/dev/tty`; stdin carries the
 //!   plugin JSON), or read from the file named by `nss_password_file`.
 
@@ -231,15 +232,18 @@ impl IdentityStore for Store {
     }
 }
 
-/// `nss_db` → NSS config string. Default `sql:$HOME/.pki/nssdb`; a path
-/// without a `sql:`/`dbm:` prefix gets `sql:`; `~/` is expanded.
+/// `nss_db` → NSS config string. With no parameter the default is probed on
+/// disk (see [`default_database`]); an explicit path without a
+/// `sql:`/`dbm:` prefix gets `sql:`; `~/` is expanded.
 pub fn database_from(param: Option<&str>) -> Result<String> {
     let raw = match param {
         Some(db) => db.to_string(),
         None => {
             let home = std::env::var("HOME")
                 .context("HOME is not set; name the NSS database with the nss_db parameter")?;
-            format!("sql:{home}/.pki/nssdb")
+            let legacy_exists = Path::new(&format!("{home}/.pki/nssdb")).is_dir();
+            let shared_exists = Path::new(&format!("{home}/.local/share/pki/nssdb")).is_dir();
+            return default_database(&home, legacy_exists, shared_exists);
         }
     };
     let (prefix, path) = match raw.split_once(':') {
@@ -247,6 +251,24 @@ pub fn database_from(param: Option<&str>) -> Result<String> {
         _ => ("sql", raw.as_str()),
     };
     Ok(format!("{prefix}:{}", expand_home(path)))
+}
+
+/// Default NSS database when no `nss_db` is given, matching Chromium's
+/// precedence (since M146): the legacy `~/.pki/nssdb` wins when it exists,
+/// else the shared-DB default `~/.local/share/pki/nssdb` when it exists. If
+/// neither does, there is no database to open — unlike Chromium this tool only
+/// reads, so fail with an actionable message instead of a cryptic NSS error.
+fn default_database(home: &str, legacy_exists: bool, shared_exists: bool) -> Result<String> {
+    if legacy_exists {
+        Ok(format!("sql:{home}/.pki/nssdb"))
+    } else if shared_exists {
+        Ok(format!("sql:{home}/.local/share/pki/nssdb"))
+    } else {
+        bail!(
+            "no NSS database found at {home}/.pki/nssdb or \
+             {home}/.local/share/pki/nssdb; name one with the nss_db parameter"
+        )
+    }
 }
 
 fn expand_home(path: &str) -> String {
@@ -388,10 +410,27 @@ mod tests {
             database_from(Some("~/.pki/nssdb")).unwrap(),
             format!("sql:{home}/.pki/nssdb")
         );
+    }
+
+    #[test]
+    fn default_database_matches_chromium_precedence() {
+        // Both present → legacy wins (Chromium prefers the existing legacy DB).
         assert_eq!(
-            database_from(None).unwrap(),
-            format!("sql:{home}/.pki/nssdb")
+            default_database("/home/jakub", true, true).unwrap(),
+            "sql:/home/jakub/.pki/nssdb"
         );
+        // Legacy only.
+        assert_eq!(
+            default_database("/home/jakub", true, false).unwrap(),
+            "sql:/home/jakub/.pki/nssdb"
+        );
+        // Shared only → the M146+ default location.
+        assert_eq!(
+            default_database("/home/jakub", false, true).unwrap(),
+            "sql:/home/jakub/.local/share/pki/nssdb"
+        );
+        // Neither → actionable error, no database to open.
+        assert!(default_database("/home/jakub", false, false).is_err());
     }
 
     #[test]
