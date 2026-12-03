@@ -13,7 +13,7 @@ Most of them you can run yourself in a few minutes.
 ## Contents
 
 1. [Summary](#1-summary)
-2. [Where the project stands today](#2-where-the-project-stands-today)
+2. [Where the project stood before this work (starting point)](#2-where-the-project-stood-before-this-work-starting-point)
 3. [Goals and non-goals](#3-goals-and-non-goals)
 4. [Design](#4-design)
 5. [Repository layout](#5-repository-layout)
@@ -58,9 +58,17 @@ Most of them you can run yourself in a few minutes.
 
 ---
 
-## 2. Where the project stands today
+## 2. Where the project stood before this work (starting point)
 
-### 2.1 What the tool does
+> **Historical.** This chapter is the baseline that motivated the
+> cross-platform work; it describes the Windows-only tool as it was *before*
+> the changes in this document were implemented. It is kept for context and is
+> no longer an accurate description of the current code — the single-file,
+> Windows-only crate has since been split into the `platform/` and `transport/`
+> backends described in §4–§8, `native-tls`/`chrono` were dropped, and the
+> `windows` dependency is now target-specific.
+
+### 2.1 What the tool did (Windows-only)
 
 1. sapcli starts the binary and writes a JSON request to its stdin.
 2. The tool builds `{proto}://{ashost}:{port}{path}?sap-client={client}`.
