@@ -258,16 +258,23 @@ pub fn database_from(param: Option<&str>) -> Result<String> {
 /// else the shared-DB default `~/.local/share/pki/nssdb` when it exists. If
 /// neither does, there is no database to open — unlike Chromium this tool only
 /// reads, so fail with an actionable message instead of a cryptic NSS error.
+/// Firefox keeps its database elsewhere, so the error also lists any Firefox
+/// profiles found, the same hint [`Store::open`] shows on an empty database.
 fn default_database(home: &str, legacy_exists: bool, shared_exists: bool) -> Result<String> {
     if legacy_exists {
         Ok(format!("sql:{home}/.pki/nssdb"))
     } else if shared_exists {
         Ok(format!("sql:{home}/.local/share/pki/nssdb"))
     } else {
-        bail!(
+        let mut msg = format!(
             "no NSS database found at {home}/.pki/nssdb or \
              {home}/.local/share/pki/nssdb; name one with the nss_db parameter"
-        )
+        );
+        if let Some(hint) = firefox_hint() {
+            msg.push('\n');
+            msg.push_str(&hint);
+        }
+        bail!("{msg}")
     }
 }
 
@@ -416,21 +423,27 @@ mod tests {
     fn default_database_matches_chromium_precedence() {
         // Both present → legacy wins (Chromium prefers the existing legacy DB).
         assert_eq!(
-            default_database("/home/jakub", true, true).unwrap(),
-            "sql:/home/jakub/.pki/nssdb"
+            default_database("/home/user", true, true).unwrap(),
+            "sql:/home/user/.pki/nssdb"
         );
         // Legacy only.
         assert_eq!(
-            default_database("/home/jakub", true, false).unwrap(),
-            "sql:/home/jakub/.pki/nssdb"
+            default_database("/home/user", true, false).unwrap(),
+            "sql:/home/user/.pki/nssdb"
         );
         // Shared only → the M146+ default location.
         assert_eq!(
-            default_database("/home/jakub", false, true).unwrap(),
-            "sql:/home/jakub/.local/share/pki/nssdb"
+            default_database("/home/user", false, true).unwrap(),
+            "sql:/home/user/.local/share/pki/nssdb"
         );
-        // Neither → actionable error, no database to open.
-        assert!(default_database("/home/jakub", false, false).is_err());
+        // Neither → actionable error naming both locations and the nss_db
+        // parameter, not just any error.
+        let err = default_database("/home/user", false, false)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("/home/user/.pki/nssdb"), "{err}");
+        assert!(err.contains("/home/user/.local/share/pki/nssdb"), "{err}");
+        assert!(err.contains("nss_db"), "{err}");
     }
 
     #[test]

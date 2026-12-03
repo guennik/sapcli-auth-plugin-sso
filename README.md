@@ -65,7 +65,7 @@ current-context: corporate-sso
 |---|---|---|
 | `cert_subject` | all | Subject of the certificate to use, as printed by `list-my-certs`. Compared case-insensitively. Optional if the keystore holds exactly one usable certificate. |
 | `auth` | all | Value of an `Authorization` header to send along. |
-| `nss_db` | Linux | NSS database, default `sql:$HOME/.pki/nssdb`. For Firefox use its profile directory, e.g. `sql:/home/jakub/.mozilla/firefox/victorious.default-release`. |
+| `nss_db` | Linux | NSS database. With no value the default is probed on disk like Chromium (M146+): the legacy `sql:$HOME/.pki/nssdb` if it exists, otherwise `sql:$HOME/.local/share/pki/nssdb`. For Firefox use its profile directory, e.g. `sql:/home/jakub/.mozilla/firefox/victorious.default-release`. |
 | `nss_password_file` | Linux | File whose first line is the NSS database password or token PIN, for runs without a terminal (CI, cron, IDE). Without it the plugin asks on the terminal. `chmod 600` it. |
 
 Parameters a platform does not know are ignored, so one configuration file
@@ -111,20 +111,31 @@ TLS handshake). On Linux, `--nss-db <DIR>` selects the NSS database.
   `security find-identity -v -p ssl-client`. To add one, import the PKCS#12
   file (File → Import Items). The first use shows "sap-http-session-initializer
   wants to sign using key … in your keychain"; choose *Always Allow*.
-- **Linux:** an NSS database. Chromium and many system tools use
-  `~/.pki/nssdb`; Firefox keeps its own in its profile directory. List with
-  `certutil -L -d sql:$HOME/.pki/nssdb` (package `nss-tools` /
-  `libnss3-tools`); user certificates have the trust flags `u,u,u`. To add a
-  PKCS#12 file:
+- **Linux:** an NSS database. Chromium (since M146) and many system tools use
+  `~/.local/share/pki/nssdb`, falling back to the legacy `~/.pki/nssdb` when it
+  already exists; Firefox keeps its own in its profile directory. The plugin's
+  default follows the same order: the legacy `~/.pki/nssdb` if present,
+  otherwise the shared `~/.local/share/pki/nssdb`. Point the commands below at
+  the database you actually use (the shared location if you have neither) so you
+  do not inspect the wrong store or create a legacy one that then takes
+  precedence:
 
   ```bash
-  mkdir -p ~/.pki/nssdb
-  certutil -N -d sql:$HOME/.pki/nssdb --empty-password   # only if the database does not exist
-  pk12util -i jakub-the-victorious.p12 -d sql:$HOME/.pki/nssdb
+  NSSDIR="$HOME/.local/share/pki/nssdb"   # or $HOME/.pki/nssdb, if that is the one you use
+  certutil -L -d "sql:$NSSDIR"            # list; user certificates have trust flags u,u,u
+  ```
+
+  (package `nss-tools` / `libnss3-tools`). To add a PKCS#12 file to that same
+  database:
+
+  ```bash
+  mkdir -p "$NSSDIR"
+  certutil -N -d "sql:$NSSDIR" --empty-password   # only if the database does not exist
+  pk12util -i jakub-the-victorious.p12 -d "sql:$NSSDIR"
   ```
 
   Smart cards work if their PKCS#11 module (e.g. OpenSC) is registered in the
-  database: `modutil -list -dbdir sql:$HOME/.pki/nssdb`.
+  database: `modutil -list -dbdir "sql:$NSSDIR"`.
 
 ## Troubleshooting
 
