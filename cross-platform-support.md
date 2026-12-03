@@ -131,7 +131,7 @@ The CLI also has `list-my-certs`, `find-my-certs <subject>`, `version` and
 
 | | Windows | macOS | Linux and other Unix |
 |---|---|---|---|
-| Certificate + key source | CryptoAPI `CurrentUser\MY` (as today) | Keychain identities via `security-framework` | NSS database (default `sql:$HOME/.pki/nssdb`) |
+| Certificate + key source | CryptoAPI `CurrentUser\MY` (as today) | Keychain identities via `security-framework` | NSS database (default `sql:$HOME/.pki/nssdb` if present, else `sql:$HOME/.local/share/pki/nssdb`) |
 | Private-key operation | SChannel, inside WinHTTP | `SecKey::create_signature` | `PK11_SignWithMechanism` |
 | TLS + HTTP | WinHTTP (unchanged) | rustls + reqwest (shared) | rustls + reqwest (shared) |
 | Server trust | Windows chain engine (as today) | `rustls-platform-verifier` → SecTrust | `rustls-platform-verifier` → system CA bundle + webpki |
@@ -506,11 +506,14 @@ stderr is visible to the user and may end up in logs:
 ### 8.3 Linux (`platform/nss`)
 
 - **Database selection:** the `nss_db` plugin parameter (or `--nss-db`),
-  otherwise `sql:$HOME/.pki/nssdb`. That is the shared database used by
-  Chromium, Chrome and many system tools. Firefox keeps its own database in
-  the profile directory (check L1). If the default database contains no user
-  certificates, `list-my-certs` prints a hint listing the Firefox profiles it
-  found. It does not silently pick one.
+  otherwise the default is probed on disk like Chromium (M146+): the legacy
+  `sql:$HOME/.pki/nssdb` if that directory exists, otherwise the shared
+  `sql:$HOME/.local/share/pki/nssdb`. Those are the databases used by Chromium,
+  Chrome and many system tools. Firefox keeps its own database in the profile
+  directory (check L1). If neither default directory exists, or the chosen
+  database contains no user certificates, the error (resp. `list-my-certs`)
+  prints a hint listing the Firefox profiles it found. It does not silently
+  pick one.
 - **Initialization:** `NSS_Initialize(dir, "", "", "secmod.db",
   NSS_INIT_READONLY)` once, and `NSS_Shutdown` at exit. sql databases can be
   read while Firefox or Chromium are running.
@@ -670,7 +673,7 @@ users:
       command: /usr/local/bin/sap-http-session-initializer
       parameters:
         cert_subject: "CN=jakub@thefilaks.net, O=tinkers"
-        # optional; default is sql:$HOME/.pki/nssdb
+        # optional; default is sql:$HOME/.pki/nssdb if it exists, else sql:$HOME/.local/share/pki/nssdb
         nss_db: "sql:/home/jakub/.mozilla/firefox/victorious.default-release"
 ```
 
@@ -1109,20 +1112,23 @@ pkg-config --modversion nss        # must print 3.35 or newer
 #### L1 — Which NSS database holds (or should hold) the certificate?
 
 ```sh
-ls -d ~/.pki/nssdb \
+ls -d ~/.pki/nssdb ~/.local/share/pki/nssdb \
       ~/.mozilla/firefox/*/ \
       ~/snap/firefox/common/.mozilla/firefox/*/ \
       ~/.var/app/org.mozilla.firefox/.mozilla/firefox/*/ 2>/dev/null
 ```
 
-- `~/.pki/nssdb`: Chromium, Chrome and system tools; the proposed default.
+- `~/.pki/nssdb` and `~/.local/share/pki/nssdb`: Chromium, Chrome and system
+  tools. Since M146 Chromium defaults to the `.local/share` location and falls
+  back to `~/.pki/nssdb` only when it already exists; the plugin's default
+  follows the same order. Use whichever you have.
 - `…/firefox/<profile>/`: Firefox (regular, snap or flatpak). Use it via the
   `nss_db` parameter: `sql:<that directory>`.
 
 #### L2 — List certificates and keys
 
 ```sh
-DB="sql:$HOME/.pki/nssdb"           # or sql:<firefox profile dir>
+DB="sql:$HOME/.local/share/pki/nssdb"   # or sql:$HOME/.pki/nssdb, or sql:<firefox profile dir>
 certutil -L -d "$DB"                # look for trust attributes "u,u,u" = user cert with private key
 certutil -K -d "$DB"                # private keys (asks for the DB password if one is set)
 certutil -L -d "$DB" -n "<nickname from the first column>"   # details: subject, EKU, key type
@@ -1132,12 +1138,13 @@ Note the subject. NSS prints it as `CN=…,O=…`; the plugin's own
 `list-my-certs` will print the Windows-style form (7.1).
 
 If there is no database and no certificate yet, and your PKI gives you a
-PKCS#12 file:
+PKCS#12 file (create it at the shared default so it matches the plugin's choice
+when no legacy database exists):
 
 ```sh
-mkdir -p ~/.pki/nssdb
-certutil -N -d sql:$HOME/.pki/nssdb --empty-password   # only if the DB does not exist yet
-pk12util -i jakub-the-victorious.p12 -d sql:$HOME/.pki/nssdb
+mkdir -p ~/.local/share/pki/nssdb
+certutil -N -d sql:$HOME/.local/share/pki/nssdb --empty-password   # only if the DB does not exist yet
+pk12util -i jakub-the-victorious.p12 -d sql:$HOME/.local/share/pki/nssdb
 ```
 
 #### L3 — Firefox/Chromium end-to-end (most valuable Linux check)
@@ -1147,8 +1154,8 @@ Open `https://$HOST:$PORT$URLPATH`:
 - in **Firefox**, if the certificate is in a Firefox profile: proves the NSS
   database, the key **and NSS's own TLS stack** work with the server. This is
   the fallback if S2 is ❌.
-- in **Chromium/Chrome**, if the certificate is in `~/.pki/nssdb`: proves
-  the default database contents work.
+- in **Chromium/Chrome**, if the certificate is in `~/.pki/nssdb` or
+  `~/.local/share/pki/nssdb`: proves the default database contents work.
 
 Expected: a certificate selection dialog → the page loads. ✅
 
@@ -1164,13 +1171,13 @@ Does `certutil -K` (L2) ask for a password?
 #### L5 — Smart cards / PKCS#11 modules
 
 ```sh
-modutil -list -dbdir sql:$HOME/.pki/nssdb
+modutil -list -dbdir sql:$HOME/.local/share/pki/nssdb   # or your legacy ~/.pki/nssdb, or a Firefox profile
 ```
 
 Lists `NSS Internal PKCS #11 Module` plus any extra modules (OpenSC,
 p11-kit-proxy). If your card's module is not listed, the plugin will not see
 the card's certificates. Register it, e.g. `modutil -add OpenSC -libfile
-<path to opensc-pkcs11.so> -dbdir sql:$HOME/.pki/nssdb`.
+<path to opensc-pkcs11.so> -dbdir sql:$HOME/.local/share/pki/nssdb`.
 
 For S4 (cards only): `pkcs11-tool --list-mechanisms` (from OpenSC) shows
 whether `RSA-PKCS-PSS` is supported.
@@ -1184,7 +1191,7 @@ prove rustls compatibility (that is S2).
 
 ```sh
 T=$(mktemp -d)
-pk12util -o "$T/test.p12" -n "<nickname>" -d sql:$HOME/.pki/nssdb     # asks for an export password
+pk12util -o "$T/test.p12" -n "<nickname>" -d sql:$HOME/.local/share/pki/nssdb     # or your legacy / Firefox DB; asks for an export password
 curl -sS -D - -o /dev/null --cert-type P12 --cert "$T/test.p12:<export password>" \
   "https://$HOST:$PORT$URLPATH" | grep -i '^set-cookie'
 shred -u "$T/test.p12"; rmdir "$T"
@@ -1259,8 +1266,10 @@ If S2 is ❌, steps 4–6 change to the native TLS stacks (4.4). Steps 1–3 and
 
 1. **Windows transport:** keep WinHTTP (recommended, 4.3), or move to
    rustls + rustls-cng after field testing?
-2. **Default NSS database:** `~/.pki/nssdb` with a hint about Firefox
-   profiles (recommended, 8.3), or detect the Firefox profile automatically?
+2. **Default NSS database:** resolved — probe disk in Chromium's order
+   (legacy `~/.pki/nssdb` if present, else the shared
+   `~/.local/share/pki/nssdb`), with a hint listing Firefox profiles when no
+   database is found (8.3); the Firefox profile is never picked automatically.
 3. **macOS signing:** is a Developer ID (Apple Developer Program) available
    for signing and notarizing releases? Without it, users must remove the
    quarantine attribute from downloads and will see the keychain prompt again
