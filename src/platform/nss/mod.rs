@@ -259,7 +259,9 @@ pub fn database_from(param: Option<&str>) -> Result<String> {
 /// neither does, there is no database to open — unlike Chromium this tool only
 /// reads, so fail with an actionable message instead of a cryptic NSS error.
 /// Firefox keeps its database elsewhere, so the error also lists any Firefox
-/// profiles found, the same hint [`Store::open`] shows on an empty database.
+/// profiles found — the same hint [`Store::open`] shows when the database
+/// directory is missing (and `hint_when_empty` shows when the database holds
+/// no user certificates).
 fn default_database(home: &str, legacy_exists: bool, shared_exists: bool) -> Result<String> {
     if legacy_exists {
         Ok(format!("sql:{home}/.pki/nssdb"))
