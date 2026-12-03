@@ -13,7 +13,7 @@ cards work:
 |---|---|---|
 | Windows | Certificate Store, `CurrentUser\MY` (certmgr.msc → Personal) | WinHTTP + SChannel |
 | macOS | Keychain identities (Keychain Access), including smart cards | rustls, signing in the Keychain |
-| Linux | NSS database (`~/.pki/nssdb`, or a Firefox profile), including smart cards via PKCS#11 | rustls, signing in NSS |
+| Linux | NSS database (`~/.pki/nssdb` or `~/.local/share/pki/nssdb`, or a Firefox profile), including smart cards via PKCS#11 | rustls, signing in NSS |
 
 ## Installation
 
