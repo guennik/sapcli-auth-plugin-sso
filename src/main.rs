@@ -7,7 +7,7 @@
 use std::io::Read;
 use std::process::ExitCode;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 
 use sap_http_session_initializer::cert;
@@ -58,7 +58,7 @@ fn main() -> ExitCode {
     diag::set_verbose(cli.verbose);
 
     let result = match &cli.command {
-        None => plugin(),
+        None => plugin(&cli),
         Some(Command::ListMyCerts) => list_my_certs(&cli),
         Some(Command::FindMyCerts { subject }) => find_my_certs(&cli, subject),
         Some(Command::Version) => {
@@ -78,15 +78,18 @@ fn main() -> ExitCode {
     }
 }
 
-/// Plugin mode: JSON request on stdin, JSON response on stdout.
-fn plugin() -> Result<()> {
+/// Plugin mode: JSON request on stdin, JSON response on stdout. The global
+/// options (`--nss-db`) apply here too; sapcli itself starts the plugin without
+/// arguments, but they help when running a request by hand.
+fn plugin(cli: &Cli) -> Result<()> {
     let mut input = String::new();
     std::io::stdin()
         .read_to_string(&mut input)
         .context("cannot read the request from stdin")?;
-    let request: PluginRequest =
+    let mut request: PluginRequest =
         serde_json::from_str(&input).context("cannot parse the plugin request (JSON on stdin)")?;
     eprintln!("Received request: {}", request.summary());
+    merge_parameters(&mut request.parameters, &cli_parameters(cli))?;
 
     let response = session::run_native(&request)?;
     println!("{}", serde_json::to_string(&response)?);
@@ -107,6 +110,25 @@ fn cli_parameters(cli: &Cli) -> PluginParameters {
     #[cfg(not(nss_backend))]
     let _ = cli;
     params
+}
+
+/// Add the parameters given as CLI options to the request's. One set both ways
+/// to different values is an error, not a silent choice.
+fn merge_parameters(request: &mut PluginParameters, cli: &PluginParameters) -> Result<()> {
+    for name in cli.names() {
+        let value = cli.get(name).unwrap_or_default();
+        if let Some(existing) = request.get_non_empty(name) {
+            if existing != value {
+                bail!(
+                    "--{} {value} conflicts with the request's {name} parameter {existing}; \
+                     use one of them",
+                    name.replace('_', "-")
+                );
+            }
+        }
+        request.insert(name, value);
+    }
+    Ok(())
 }
 
 fn now() -> i64 {
@@ -198,4 +220,52 @@ fn find_my_certs(cli: &Cli, subject: &str) -> Result<()> {
         print_details(&chosen.info);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn params(pairs: &[(&str, &str)]) -> PluginParameters {
+        let mut params = PluginParameters::new();
+        for (name, value) in pairs {
+            params.insert(*name, *value);
+        }
+        params
+    }
+
+    #[test]
+    fn cli_options_fill_in_the_request_parameters() {
+        let mut request = params(&[("cert_subject", "CN=Jakub the Victorious")]);
+        merge_parameters(
+            &mut request,
+            &params(&[("nss_db", "sql:/home/jakub/.pki/nssdb")]),
+        )
+        .unwrap();
+        assert_eq!(request.get("nss_db"), Some("sql:/home/jakub/.pki/nssdb"));
+        assert_eq!(request.get("cert_subject"), Some("CN=Jakub the Victorious"));
+
+        // The same value both ways, or an empty one in the request, is fine.
+        merge_parameters(
+            &mut request,
+            &params(&[("nss_db", "sql:/home/jakub/.pki/nssdb")]),
+        )
+        .unwrap();
+        let mut blank = params(&[("nss_db", " ")]);
+        merge_parameters(&mut blank, &params(&[("nss_db", "sql:/fabulous")])).unwrap();
+        assert_eq!(blank.get("nss_db"), Some("sql:/fabulous"));
+    }
+
+    #[test]
+    fn conflicting_cli_option_and_parameter_is_an_error() {
+        let mut request = params(&[("nss_db", "sql:/home/jakub/.pki/nssdb")]);
+        let err = merge_parameters(&mut request, &params(&[("nss_db", "sql:/victorious")]))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("--nss-db sql:/victorious conflicts"), "{err}");
+        assert!(
+            err.contains("nss_db parameter sql:/home/jakub/.pki/nssdb"),
+            "{err}"
+        );
+    }
 }

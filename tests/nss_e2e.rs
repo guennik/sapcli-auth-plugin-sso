@@ -145,7 +145,12 @@ impl NssDb {
 }
 
 fn plugin(request: &serde_json::Value) -> Output {
+    plugin_with_args(&[], request)
+}
+
+fn plugin_with_args(args: &[&str], request: &serde_json::Value) -> Output {
     let mut child = Command::new(BINARY)
+        .args(args)
         .env_remove("HTTPS_PROXY")
         .env_remove("https_proxy")
         .env_remove("ALL_PROXY")
@@ -266,6 +271,29 @@ fn nss_backend_end_to_end() {
         &all_schemes(),
         TLS12,
         ECDSA_NISTP256_SHA256,
+    );
+
+    // Plugin mode honours --nss-db when the request has no nss_db ...
+    let pki = TestPki::new("Jakub's Fantastic Test CA");
+    let ca = pki.write_ca(db.dir.path());
+    let server = TestServer::start(&pki, db.cert("jakub-ec"), &all_schemes(), TLS13);
+    let mut without_db = request(&db, &server, &ca, JAKUB_EC);
+    without_db["parameters"]
+        .as_object_mut()
+        .unwrap()
+        .remove("nss_db");
+    assert_cookies(&plugin_with_args(&["--nss-db", &db.spec()], &without_db));
+
+    // ... and refuses a different one than the request's.
+    let output = plugin_with_args(
+        &["--nss-db", "sql:/fabulous/elsewhere"],
+        &request(&db, &server, &ca, JAKUB_EC),
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success());
+    assert!(
+        stderr.contains("conflicts with the request's nss_db parameter"),
+        "{stderr}"
     );
 }
 
