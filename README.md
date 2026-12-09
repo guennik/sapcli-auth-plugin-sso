@@ -71,10 +71,12 @@ current-context: corporate-sso
 Parameters a platform does not know are ignored, so one configuration file
 can be shared across machines; `cert_subject` is the same on every OS.
 
-sapcli's connection options `verify` and `ssl_server_cert` are honoured. On
-macOS and Linux `ssl_server_cert` names the CA certificate(s), PEM or DER, that
-the server certificate is verified with instead of the system trust store,
-exactly as sapcli uses it. On Windows the Windows certificate stores are used.
+sapcli's connection option `verify` is honoured on every platform.
+`ssl_server_cert` applies only on macOS and Linux: there it names the CA
+certificate(s), PEM or DER, that the server certificate is verified with
+instead of the system trust store, exactly as sapcli uses it. Windows ignores
+it and verifies the server with the Windows certificate stores; import a
+corporate CA there (certmgr.msc → Trusted Root Certification Authorities).
 
 ### Choosing the certificate
 
