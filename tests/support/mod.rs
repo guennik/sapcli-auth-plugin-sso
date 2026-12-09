@@ -16,8 +16,8 @@ use rustls::crypto::WebPkiSupportedAlgorithms;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, UnixTime};
 use rustls::server::danger::{ClientCertVerified, ClientCertVerifier};
 use rustls::{
-    DigitallySignedStruct, DistinguishedName, ProtocolVersion, ServerConfig, SignatureScheme,
-    SupportedProtocolVersion,
+    DigitallySignedStruct, DistinguishedName, PeerMisbehaved, ProtocolVersion, ServerConfig,
+    SignatureScheme, SupportedProtocolVersion,
 };
 
 pub const SESSION_COOKIE: &str = "SAP_SESSIONID_FAB_100=VICTORIOUS%3D; path=/; secure; HttpOnly";
@@ -246,13 +246,28 @@ fn serve(stream: TcpStream, config: Arc<ServerConfig>, redirect: Option<Redirect
     seen
 }
 
-/// Accepts exactly one client certificate and records the signature scheme.
+/// Accepts exactly one client certificate, signed with one of `schemes`, and
+/// records the signature scheme the client used.
 #[derive(Debug)]
 struct ExactClientCert {
     expected: CertificateDer<'static>,
     schemes: Vec<SignatureScheme>,
     algorithms: WebPkiSupportedAlgorithms,
     used_scheme: Arc<Mutex<Option<SignatureScheme>>>,
+}
+
+impl ExactClientCert {
+    /// Record the scheme the client used, and reject it unless it is one of
+    /// `schemes`. rustls leaves that check to the verifier: `algorithms` holds
+    /// every scheme the provider can verify, not only the advertised ones.
+    fn record_and_check(&self, dss: &DigitallySignedStruct) -> Result<(), rustls::Error> {
+        *self.used_scheme.lock().unwrap() = Some(dss.scheme);
+        if self.schemes.contains(&dss.scheme) {
+            Ok(())
+        } else {
+            Err(PeerMisbehaved::SignedHandshakeWithUnadvertisedSigScheme.into())
+        }
+    }
 }
 
 impl ClientCertVerifier for ExactClientCert {
@@ -285,7 +300,7 @@ impl ClientCertVerifier for ExactClientCert {
         cert: &CertificateDer<'_>,
         dss: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        *self.used_scheme.lock().unwrap() = Some(dss.scheme);
+        self.record_and_check(dss)?;
         rustls::crypto::verify_tls12_signature(message, cert, dss, &self.algorithms)
     }
 
@@ -295,7 +310,7 @@ impl ClientCertVerifier for ExactClientCert {
         cert: &CertificateDer<'_>,
         dss: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        *self.used_scheme.lock().unwrap() = Some(dss.scheme);
+        self.record_and_check(dss)?;
         rustls::crypto::verify_tls13_signature(message, cert, dss, &self.algorithms)
     }
 

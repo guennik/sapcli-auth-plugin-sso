@@ -416,3 +416,53 @@ fn redirects_to_another_origin_are_refused() {
         "{err}"
     );
 }
+
+#[test]
+fn server_rejects_a_scheme_it_did_not_advertise() {
+    use rustls::SignatureAlgorithm;
+    use rustls::sign::{Signer, SigningKey};
+
+    /// A broken client key that signs with RSA-PSS whatever the server offers.
+    #[derive(Debug)]
+    struct IgnoresTheOffer(Arc<RingKey>);
+    impl SigningKey for IgnoresTheOffer {
+        fn choose_scheme(&self, _offered: &[SignatureScheme]) -> Option<Box<dyn Signer>> {
+            Some(Box::new(PssAnyway(Arc::clone(&self.0))))
+        }
+        fn algorithm(&self) -> SignatureAlgorithm {
+            SignatureAlgorithm::RSA
+        }
+    }
+    #[derive(Debug)]
+    struct PssAnyway(Arc<RingKey>);
+    impl Signer for PssAnyway {
+        fn sign(&self, message: &[u8]) -> Result<Vec<u8>, rustls::Error> {
+            self.0
+                .sign(RSA_PSS_SHA256, message)
+                .map_err(rustls::Error::General)
+        }
+        fn scheme(&self) -> SignatureScheme {
+            RSA_PSS_SHA256
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let pki = TestPki::new("Jakub's Fantastic Test CA");
+    let client = rsa_client(&pki);
+    let server = TestServer::start(&pki, client.cert.clone(), &[RSA_PKCS1_SHA256], TLS12);
+    let identity = ClientIdentity {
+        chain: vec![client.cert.clone()],
+        key: Arc::new(IgnoresTheOffer(Arc::clone(&client.key))),
+    };
+
+    let result = fetch_set_cookies(identity, &request(&server, Some(pki.write_ca(dir.path()))));
+    let seen = &server.seen()[0];
+    assert_eq!(seen.scheme, Some(RSA_PSS_SHA256));
+    assert!(
+        seen.error
+            .as_deref()
+            .is_some_and(|err| err.contains("SignedHandshakeWithUnadvertisedSigScheme")),
+        "{seen:?}"
+    );
+    assert!(result.is_err(), "{result:?}");
+}
