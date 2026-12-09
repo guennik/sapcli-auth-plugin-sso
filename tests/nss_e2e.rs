@@ -292,6 +292,22 @@ fn nss_password_file() {
     assert!(!output.status.success());
     assert!(stderr.contains("was not accepted"), "{stderr}");
     assert!(stderr.contains("SEC_ERROR_BAD_PASSWORD"), "{stderr}");
+
+    // Without nss_password_file the plugin does not ask; it fails right away.
+    let mut no_file = request(&db, &server, &ca, JAKUB_RSA);
+    no_file["parameters"]
+        .as_object_mut()
+        .unwrap()
+        .remove("nss_password_file");
+    let output = plugin(&no_file);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success());
+    assert!(
+        stderr.contains("needs a password or PIN, and this tool does not ask for it"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("nss_password_file is not set"), "{stderr}");
+    assert!(!stderr.contains("SEC_ERROR_BAD_PASSWORD"), "{stderr}");
 }
 
 #[test]

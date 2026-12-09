@@ -66,7 +66,7 @@ current-context: corporate-sso
 | `cert_subject` | all | Subject of the certificate to use, as printed by `list-my-certs`. Compared case-insensitively. Optional if the keystore holds exactly one usable certificate. |
 | `auth` | all | Value of an `Authorization` header to send along. |
 | `nss_db` | Linux | NSS database. With no value the default is probed on disk like Chromium (M146+): the legacy `sql:$HOME/.pki/nssdb` if it exists, otherwise `sql:$HOME/.local/share/pki/nssdb`. For Firefox use its profile directory, e.g. `sql:/home/jakub/.mozilla/firefox/victorious.default-release`. |
-| `nss_password_file` | Linux | File whose first line is the NSS database password or token PIN, for runs without a terminal (CI, cron, IDE). Without it the plugin asks on the terminal. `chmod 600` it. |
+| `nss_password_file` | Linux | File whose first line is the NSS database password or token PIN. Required if the database or the smart card has one: the plugin never asks interactively. `chmod 600` it. |
 
 Parameters a platform does not know are ignored, so one configuration file
 can be shared across machines; `cert_subject` is the same on every OS.
@@ -170,7 +170,8 @@ TLS handshake). On Linux, `--nss-db <DIR>` selects the NSS database.
   followed only to the same scheme, host and port, so the client certificate
   is never offered to a server you did not configure. Point the connection
   (`ashost`, `port`) at the server the error names, if you trust it.
-- **Linux, password prompt fails without a terminal:** set `nss_password_file`.
+- **Linux, "needs a password or PIN, and this tool does not ask for it":** the
+  NSS database or the smart card is protected; set `nss_password_file`.
 - **`SSLKEYLOGFILE`** (macOS, Linux): set it to a file name to decrypt a
   captured handshake in Wireshark.
 

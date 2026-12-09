@@ -529,7 +529,8 @@ stderr is visible to the user and may end up in logs:
 - **Password or PIN:** register `PK11_SetPasswordFunc` with a callback that
   prompts on `/dev/tty` (via `rpassword`). stdin cannot be used, because it
   carries the plugin JSON. Optionally add an `nss_password_file` parameter
-  for non-interactive use (check L4).
+  for non-interactive use (check L4). *Implemented differently: no prompt,
+  `nss_password_file` only; see section 17.*
 - **Enumeration:** `PK11_ListCerts(PK11CertListUser, …)` returns only
   certificates with a private key. DER comes from `cert->derCert`, the key
   from `PK11_FindKeyByAnyCert`.
@@ -604,9 +605,6 @@ tokio = { version = "1", features = ["rt"] }
 [target.'cfg(target_os = "macos")'.dependencies]
 security-framework = "3"
 security-framework-sys = "2"      # SecKeyIsAlgorithmSupported
-
-[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
-rpassword = "7"                   # NSS password / token PIN from /dev/tty
 
 [build-dependencies]
 vergen-gitcl = { version = "9", features = ["build", "cargo"] }
@@ -1174,9 +1172,8 @@ Expected: a certificate selection dialog → the page loads. ✅
 Does `certutil -K` (L2) ask for a password?
 
 - **No:** nothing to do.
-- **Yes:** the plugin will prompt on the terminal (`/dev/tty`). Check whether
-  you always run sapcli from a terminal. If you also run it from CI, cron or
-  an IDE without a terminal, request the `nss_password_file` parameter (8.3).
+- **Yes:** put the password in a file (`chmod 600`) and set the
+  `nss_password_file` parameter. The plugin never prompts.
 
 #### L5 — Smart cards / PKCS#11 modules
 
@@ -1220,7 +1217,7 @@ shred -u "$T/test.p12"; rmdir "$T"
 | W1: legacy CSP | rustls-cng not usable | none: WinHTTP stays (already the plan) |
 | W2: unusual subjects | formatter edge cases | add them (anonymized) to the golden tests |
 | M4: prompt after every update | ad-hoc signature | Developer ID signing for releases |
-| L4: password + no terminal | prompt impossible | implement `nss_password_file` |
+| L4: password or PIN | the plugin never prompts | set `nss_password_file` |
 
 ### 12.6 Results template
 
@@ -1376,7 +1373,10 @@ Where the implementation deviates from, or adds to, the proposal above:
   CA bundle that *replaces* the system trust store, like sapcli itself
   passes it to `requests`. Ignored on Windows, as before.
 - **`nss_password_file` (decision 14.6):** implemented (first line of the
-  file; warns if group- or world-readable).
+  file; warns if group- or world-readable). It is the only way to give a
+  password or PIN: the tool is never interactive, so there is no `/dev/tty`
+  prompt and no `rpassword`. Without it, a protected token is an error that
+  names the parameter.
 - **Diagnostics:** a warning when the server never requested a client
   certificate in the handshake (the S2 symptom); with `--verbose`, the CA
   hints, the offered and chosen signature schemes, and rustls debug logs.

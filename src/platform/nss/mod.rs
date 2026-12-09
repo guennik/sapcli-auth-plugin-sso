@@ -7,15 +7,16 @@
 //!   default is probed on disk like Chromium (M146+): the legacy
 //!   `~/.pki/nssdb` if it exists, else `~/.local/share/pki/nssdb`. Opened
 //!   read-only, so it can stay open in Firefox or Chromium at the same time.
-//! * Password / PIN: asked on the terminal (`/dev/tty`; stdin carries the
-//!   plugin JSON), or read from the file named by `nss_password_file`.
+//! * Password / PIN: read from the file named by `nss_password_file`. The
+//!   tool is never interactive, so without that parameter a token that needs
+//!   a password or PIN is an error.
 
 mod ffi;
 mod signer;
 
 use std::ffi::{CString, c_char, c_void};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
 use anyhow::{Context, Result, bail};
@@ -40,8 +41,14 @@ static ACTIVE: Mutex<Weak<Nss>> = Mutex::new(Weak::new());
 
 /// Where the password callback gets the password from.
 static PASSWORD_FILE: Mutex<Option<PathBuf>> = Mutex::new(None);
-static PROMPTS: AtomicU32 = AtomicU32::new(0);
-const MAX_PROMPTS: u32 = 3;
+/// A token asked for a password and there was no `nss_password_file`. NSS
+/// then reports SEC_ERROR_BAD_PASSWORD, which would mislead.
+static PASSWORD_MISSING: AtomicBool = AtomicBool::new(false);
+
+/// Did a token need a password while `nss_password_file` was not set?
+pub(crate) fn password_was_missing() -> bool {
+    PASSWORD_MISSING.load(Ordering::Relaxed)
+}
 
 impl Nss {
     fn init(db: &str) -> Result<Arc<Nss>> {
@@ -316,7 +323,8 @@ fn firefox_hint() -> Option<String> {
 }
 
 /// NSS calls this when a token (the database itself, or a smart card) needs
-/// a password or PIN. The returned string must be allocated by NSS.
+/// a password or PIN. Returns the one from `nss_password_file`, allocated by
+/// NSS, or NULL, which makes NSS give up on the token. Never interactive.
 unsafe extern "C" fn password_callback(
     slot: *mut ffi::PK11SlotInfo,
     retry: ffi::PRBool,
@@ -326,7 +334,7 @@ unsafe extern "C" fn password_callback(
     let token = unsafe { ffi::string_from(ffi::PK11_GetTokenName(slot)) };
     let retry = retry != ffi::PR_FALSE;
     // Never unwind into C.
-    let password = std::panic::catch_unwind(|| ask_password(&token, retry))
+    let password = std::panic::catch_unwind(|| password_from_file(&token, retry))
         .ok()
         .flatten();
     let Some(password) = password else {
@@ -342,42 +350,33 @@ unsafe extern "C" fn password_callback(
     copy
 }
 
-fn ask_password(token: &str, retry: bool) -> Option<String> {
+/// The password or PIN for `token` from `nss_password_file`, or `None` with
+/// an error message. There is no prompt and no second attempt.
+fn password_from_file(token: &str, retry: bool) -> Option<String> {
     let file = PASSWORD_FILE
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .clone();
-    if let Some(file) = file {
-        if retry {
-            eprintln!(
-                "error: the password in {} was not accepted by \"{token}\"",
-                file.display()
-            );
-            return None;
-        }
-        return match read_password_file(&file) {
-            Ok(password) => Some(password),
-            Err(err) => {
-                eprintln!("error: {err:#}");
-                None
-            }
-        };
-    }
-
-    let attempt = PROMPTS.fetch_add(1, Ordering::Relaxed) + 1;
-    if attempt > MAX_PROMPTS {
+    let Some(file) = file else {
+        PASSWORD_MISSING.store(true, Ordering::Relaxed);
+        eprintln!(
+            "error: \"{token}\" needs a password or PIN, and this tool does not ask for \
+             it. Put it in a file (chmod 600) and name that file in the nss_password_file \
+             parameter."
+        );
+        return None;
+    };
+    if retry {
+        eprintln!(
+            "error: the password in {} was not accepted by \"{token}\"",
+            file.display()
+        );
         return None;
     }
-    if retry {
-        eprintln!("Incorrect password or PIN, try again.");
-    }
-    match rpassword::prompt_password(format!("Password or PIN for \"{token}\": ")) {
+    match read_password_file(&file) {
         Ok(password) => Some(password),
         Err(err) => {
-            eprintln!(
-                "error: cannot ask for the password of \"{token}\": no terminal ({err}). \
-                 Set the nss_password_file parameter."
-            );
+            eprintln!("error: {err:#}");
             None
         }
     }

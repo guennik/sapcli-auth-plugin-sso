@@ -32,11 +32,18 @@ unsafe impl Sync for NssKey {}
 
 impl NssKey {
     /// Find the private key of `cert`. This logs in to the token if needed,
-    /// so the password/PIN prompt (or `nss_password_file`) happens here.
+    /// so the password/PIN from `nss_password_file` is used here.
     pub(super) fn find(cert: *mut ffi::CERTCertificate, nss: Arc<Nss>) -> Result<Self> {
         // SAFETY: `cert` is a live certificate reference held by the identity.
         let key = unsafe { ffi::PK11_FindKeyByAnyCert(cert, std::ptr::null_mut()) };
         if key.is_null() {
+            if super::password_was_missing() {
+                bail!(
+                    "the private key of the certificate is not available in {}: its token \
+                     needs a password or PIN, and nss_password_file is not set",
+                    nss.db
+                );
+            }
             bail!(
                 "the private key of the certificate is not available in {}: {} \
                  (wrong password or PIN?)",

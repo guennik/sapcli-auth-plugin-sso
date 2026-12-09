@@ -55,9 +55,6 @@ security-framework = "3"
 security-framework-sys = "2"
 core-foundation = "0.10"
 
-[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
-rpassword = "7"   # NSS database password / token PIN, read from /dev/tty
-
 [build-dependencies]
 vergen-gitcl = { version = "9", features = ["build", "cargo"] }
 pkg-config = "0.3"   # unconditional; build.rs decides by the *target* OS
