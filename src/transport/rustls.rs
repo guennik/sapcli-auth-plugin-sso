@@ -17,7 +17,8 @@
 //!
 //! Limitation: rustls supports neither TLS 1.2 renegotiation nor TLS 1.3
 //! post-handshake authentication. The server must request the client
-//! certificate in the initial handshake (check S2 in the README).
+//! certificate in the initial handshake (check S2 in `cross-platform-support.md`,
+//! section 12.1; the README's Troubleshooting has the command).
 
 use std::path::Path;
 use std::sync::Arc;
@@ -109,8 +110,8 @@ pub fn fetch_set_cookies(id: ClientIdentity, req: &HttpRequest) -> Result<HttpRe
         eprintln!(
             "warning: the server did not request a client certificate during the TLS \
              handshake. If it asks for one later (TLS 1.2 renegotiation or TLS 1.3 \
-             post-handshake authentication), this build cannot answer; see check S2 in \
-             the README."
+             post-handshake authentication), this build cannot answer. See Troubleshooting \
+             in the README (check S2)."
         );
     }
     result.with_context(|| format!("{} {} failed", req.method.as_str(), req.url))

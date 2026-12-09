@@ -156,7 +156,8 @@ TLS handshake). On Linux, `--nss-db <DIR>` selects the NSS database.
 
   A `HelloRequest` line, or a `CertificateRequest` after the `Finished`
   lines, means the server asks late. Please open an issue with the output.
-  See `cross-platform-support.md`, section 12, for the complete checklist.
+  This is check S2 of the complete checklist in `cross-platform-support.md`,
+  section 12.1.
 - **`invalid peer certificate: UnknownIssuer`** (macOS, Linux): the server's
   CA is not trusted. Install the corporate root CA into the system trust
   store, point `ssl_server_cert` at it, or set `verify: false`. Note that
