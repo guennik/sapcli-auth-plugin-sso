@@ -640,8 +640,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let family = std::env::var("CARGO_CFG_TARGET_FAMILY").unwrap_or_default();
     let os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     if family == "unix" && os != "macos" {
-        // nss.pc comes from nss-devel (Fedora/RHEL/Alma) or libnss3-dev (Debian/Ubuntu)
-        pkg_config::Config::new().atleast_version("3.35").probe("nss")?;
+        // nss.pc comes from nss-devel (Fedora/RHEL/Alma) or libnss3-dev (Debian/Ubuntu).
+        // CERT_GetCertificateDer() appeared in NSS 3.44.
+        pkg_config::Config::new().atleast_version("3.44").probe("nss")?;
     }
     Ok(())
 }
@@ -1115,7 +1116,7 @@ sudo dnf install nss-tools nss-devel
 # Debian / Ubuntu
 sudo apt install libnss3-tools libnss3-dev
 
-pkg-config --modversion nss        # must print 3.35 or newer
+pkg-config --modversion nss        # must print 3.44 or newer
 ```
 
 #### L1 — Which NSS database holds (or should hold) the certificate?
@@ -1357,9 +1358,10 @@ Where the implementation deviates from, or adds to, the proposal above:
   only the CLI, so the integration tests in `tests/` can use the code.
 - **`fetch_set_cookies` returns `HttpResponse { status, set_cookies }`.**
   The status is logged on every platform, with a warning on 401/403.
-- **Minimum NSS 3.44, not 3.35:** `CERT_GetCertificateDer()` (3.44) gives
-  the DER without depending on the `CERTCertificate` struct layout. All other
-  FFI layouts were checked against the NSS 3.124 headers.
+- **Minimum NSS 3.44** (the first draft said 3.35; 9.2 and L0 now say
+  3.44): `CERT_GetCertificateDer()` (3.44) gives the DER without depending on
+  the `CERTCertificate` struct layout. All other FFI layouts were checked
+  against the NSS 3.124 headers.
 - **NSS headers are not needed to build.** `build.rs` uses pkg-config when
   `nss.pc` exists; otherwise it links `-lnss3 -lnssutil3 -lnspr4` from the
   default library path with a warning (`NSS_LIB_DIR` overrides it).

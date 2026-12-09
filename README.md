@@ -24,8 +24,8 @@ Download the binary from [Releases](https://github.com/jfilak/sapcli-auth-plugin
   (Apple Silicon and Intel). Downloads are quarantined by Gatekeeper; after
   unpacking run `xattr -d com.apple.quarantine sap-http-session-initializer`.
 - **Linux:** `sap-http-session-initializer-<version>-x86_64-linux-gnu.tar.gz`.
-  Needs the NSS libraries (`nss` on Fedora/RHEL, `libnss3` on Debian/Ubuntu),
-  which practically every desktop has.
+  Needs the NSS libraries, 3.44 or newer (`nss` on Fedora/RHEL, `libnss3` on
+  Debian/Ubuntu), which practically every desktop has.
 
 Put the binary in a permanent location (not a temporary directory) and
 remember its absolute path; you need it in sapcli's configuration.
