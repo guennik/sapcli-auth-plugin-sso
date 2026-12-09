@@ -167,17 +167,28 @@ impl IdentityStore for Store {
 
 /// CertNameToStrW with CERT_X500_NAME_STR | CERT_NAME_STR_REVERSE_FLAG.
 ///
+/// `None` if the conversion fails. CertNameToStrW counts the terminating NUL,
+/// so a successful conversion returns at least 1, and exactly 1 is an empty
+/// name.
+///
 /// # Safety
 /// `blob` must point to a valid encoded name.
 unsafe fn cert_name_to_string(blob: &CRYPT_INTEGER_BLOB) -> Option<String> {
     // First call with a null buffer to get the required size (in WCHARs, including NUL).
+    // SAFETY: `blob` is valid (caller); no output buffer.
     let needed = unsafe { CertNameToStrW(ENCODING, blob, NAME_STR, None) };
-    if needed <= 1 {
-        return Some(String::new());
+    match needed {
+        0 => return None,
+        1 => return Some(String::new()),
+        _ => {}
     }
     let mut buf = vec![0u16; needed as usize];
+    // SAFETY: `blob` is valid (caller); `buf` is a writable slice of `needed` WCHARs.
     let written = unsafe { CertNameToStrW(ENCODING, blob, NAME_STR, Some(&mut buf)) };
-    // Strip the trailing NUL.
-    let len = (written as usize).saturating_sub(1);
+    if written == 0 {
+        return None;
+    }
+    // Strip the trailing NUL; never index past the buffer, whatever the count.
+    let len = (written as usize - 1).min(buf.len());
     Some(String::from_utf16_lossy(&buf[..len]))
 }
