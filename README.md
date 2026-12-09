@@ -160,7 +160,8 @@ TLS handshake). On Linux, `--nss-db <DIR>` selects the NSS database.
   section 12.1.
 - **`invalid peer certificate: UnknownIssuer`** (macOS, Linux): the server's
   CA is not trusted. Install the corporate root CA into the system trust
-  store, point `ssl_server_cert` at it, or set `verify: false`. Note that
+  store or point `ssl_server_cert` at it; use `verify: false` only for
+  temporary diagnosis because it disables server certificate checks. Note that
   macOS and Linux require the host name in the server certificate's
   subjectAltName; Windows also accepts it in the CN.
 - **The server answers 401/403:** it did not accept the certificate. Check with
