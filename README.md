@@ -162,6 +162,10 @@ TLS handshake). On Linux, `--nss-db <DIR>` selects the NSS database.
   subjectAltName; Windows also accepts it in the CN.
 - **The server answers 401/403:** it did not accept the certificate. Check with
   `--verbose` which CAs the server accepts ("Acceptable CA").
+- **"the server redirected to another origin"** (macOS, Linux): redirects are
+  followed only to the same scheme, host and port, so the client certificate
+  is never offered to a server you did not configure. Point the connection
+  (`ashost`, `port`) at the server the error names, if you trust it.
 - **Linux, password prompt fails without a terminal:** set `nss_password_file`.
 - **`SSLKEYLOGFILE`** (macOS, Linux): set it to a file name to decrypt a
   captured handshake in Wireshark.

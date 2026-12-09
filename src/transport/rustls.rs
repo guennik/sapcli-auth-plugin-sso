@@ -10,6 +10,8 @@
 //!     exactly like sapcli itself uses them;
 //!   * `verify: false`: no chain, name or date checks, but the handshake
 //!     signature is still verified.
+//! * Redirects are followed only within the origin of the request; see
+//!   [`redirect_policy`].
 //! * `SSLKEYLOGFILE` is honoured, so a failing handshake can be inspected in
 //!   Wireshark.
 //!
@@ -39,6 +41,9 @@ use crate::session::{HttpRequest, HttpResponse, Method};
 /// can pop up in the middle of the TLS handshake.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(300);
 
+/// As many redirects as reqwest's default policy follows.
+const MAX_REDIRECTS: usize = 10;
+
 /// The certificate chain and the signing key to authenticate with.
 pub struct ClientIdentity {
     /// DER certificates, leaf first, then intermediates (no root).
@@ -59,6 +64,7 @@ pub fn fetch_set_cookies(id: ClientIdentity, req: &HttpRequest) -> Result<HttpRe
             env!("CARGO_PKG_VERSION")
         ))
         .timeout(REQUEST_TIMEOUT)
+        .redirect(redirect_policy())
         .build()
         .context("cannot create the HTTP client")?;
 
@@ -101,6 +107,39 @@ pub fn fetch_set_cookies(id: ClientIdentity, req: &HttpRequest) -> Result<HttpRe
         );
     }
     result.with_context(|| format!("{} {} failed", req.method.as_str(), req.url))
+}
+
+/// Follow redirects only within the origin (scheme, host, port) of the
+/// request.
+///
+/// The client certificate belongs to the whole client, not to one request, so
+/// following a redirect to another origin would offer it to a server the user
+/// did not configure. reqwest drops the `Authorization` header there, but not
+/// the certificate. That server's cookies would also be handed to sapcli as the
+/// SAP system's.
+fn redirect_policy() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|attempt| {
+        // `previous` starts with the URL of the request itself.
+        let original = attempt.previous().first().map(|url| url.origin());
+        let next = attempt.url().origin();
+        if original.as_ref() != Some(&next) {
+            let message = format!(
+                "the server redirected to another origin, {}; not following it, so that \
+                 the client certificate is not offered to a server you did not configure",
+                next.ascii_serialization()
+            );
+            return attempt.error(message);
+        }
+        if attempt.previous().len() > MAX_REDIRECTS {
+            return attempt.error(format!("more than {MAX_REDIRECTS} redirects"));
+        }
+        crate::verbose!(
+            "Following the {} redirect to {}",
+            attempt.status(),
+            attempt.url().path()
+        );
+        attempt.follow()
+    })
 }
 
 /// The rustls configuration for `req`, authenticating with `client_cert`.

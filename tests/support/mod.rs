@@ -98,9 +98,17 @@ pub struct Seen {
     pub error: Option<String>,
 }
 
+/// Answer requests whose target starts with `from` with a 302 to `to`.
+#[derive(Debug, Clone)]
+struct Redirect {
+    from: String,
+    to: String,
+}
+
 pub struct TestServer {
     pub port: u16,
     seen: Arc<Mutex<Vec<Seen>>>,
+    redirect: Arc<Mutex<Option<Redirect>>>,
 }
 
 impl TestServer {
@@ -135,36 +143,58 @@ impl TestServer {
         let port = listener.local_addr().unwrap().port();
         let seen = Arc::new(Mutex::new(Vec::new()));
         let seen_by_thread = Arc::clone(&seen);
+        let redirect = Arc::new(Mutex::new(None));
+        let redirect_by_thread = Arc::clone(&redirect);
         thread::spawn(move || {
             for stream in listener.incoming().flatten() {
                 *used_scheme.lock().unwrap() = None;
-                let mut record = serve(stream, Arc::clone(&config));
+                let redirect = redirect_by_thread.lock().unwrap().clone();
+                let mut record = serve(stream, Arc::clone(&config), redirect);
                 record.scheme = *used_scheme.lock().unwrap();
                 seen_by_thread.lock().unwrap().push(record);
             }
         });
-        TestServer { port, seen }
+        TestServer {
+            port,
+            seen,
+            redirect,
+        }
+    }
+
+    /// From now on, answer requests whose target starts with `from` with
+    /// `302 Found` and `Location: to`.
+    pub fn redirect(&self, from: &str, to: &str) {
+        *self.redirect.lock().unwrap() = Some(Redirect {
+            from: from.to_string(),
+            to: to.to_string(),
+        });
     }
 
     pub fn url(&self, path_and_query: &str) -> String {
         format!("https://127.0.0.1:{}{path_and_query}", self.port)
     }
 
-    /// Records of all connections so far.
+    /// Records of all connections so far, once there is at least one.
     pub fn seen(&self) -> Vec<Seen> {
+        self.seen_at_least(1)
+    }
+
+    /// Records of all connections so far, once there are at least `count`
+    /// (or after a second, whatever there is).
+    pub fn seen_at_least(&self, count: usize) -> Vec<Seen> {
         // The server thread records after the response is written; give it a moment.
         for _ in 0..50 {
             let seen = self.seen.lock().unwrap().clone();
-            if !seen.is_empty() {
+            if seen.len() >= count {
                 return seen;
             }
             thread::sleep(Duration::from_millis(20));
         }
-        Vec::new()
+        self.seen.lock().unwrap().clone()
     }
 }
 
-fn serve(stream: TcpStream, config: Arc<ServerConfig>) -> Seen {
+fn serve(stream: TcpStream, config: Arc<ServerConfig>, redirect: Option<Redirect>) -> Seen {
     let mut seen = Seen::default();
     stream
         .set_read_timeout(Some(Duration::from_secs(10)))
@@ -192,14 +222,24 @@ fn serve(stream: TcpStream, config: Arc<ServerConfig>) -> Seen {
         .map(|cert| cert.to_vec());
     seen.version = tls.conn.protocol_version();
 
-    let body = "Jakub is a handsome genius.\n";
-    let send_body = !seen.request_head.starts_with("HEAD ");
-    let response = format!(
-        "HTTP/1.1 200 OK\r\nSet-Cookie: {SESSION_COOKIE}\r\nSet-Cookie: {CONTEXT_COOKIE}\r\n\
-         Content-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-        body.len(),
-        if send_body { body } else { "" }
-    );
+    let target = seen.request_head.split(' ').nth(1).unwrap_or_default();
+    let response = match redirect.filter(|redirect| target.starts_with(&redirect.from)) {
+        Some(redirect) => format!(
+            "HTTP/1.1 302 Found\r\nLocation: {}\r\nContent-Length: 0\r\n\
+             Connection: close\r\n\r\n",
+            redirect.to
+        ),
+        None => {
+            let body = "Jakub is a handsome genius.\n";
+            let send_body = !seen.request_head.starts_with("HEAD ");
+            format!(
+                "HTTP/1.1 200 OK\r\nSet-Cookie: {SESSION_COOKIE}\r\nSet-Cookie: {CONTEXT_COOKIE}\r\n\
+                 Content-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                if send_body { body } else { "" }
+            )
+        }
+    };
     let _ = tls.write_all(response.as_bytes());
     tls.conn.send_close_notify();
     let _ = tls.flush();

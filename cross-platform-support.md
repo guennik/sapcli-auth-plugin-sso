@@ -274,7 +274,8 @@ The trait, shared code and CLI stay the same.
 - **Redirects:** WinHTTP follows redirects and returns the final response's
   headers. Configure reqwest the same way (its default policy follows up to
   10). In both cases, cookies set on an intermediate redirect response are
-  lost, just as today.
+  lost, just as today. *Implemented differently: reqwest follows redirects
+  only within the request's origin; see section 17.*
 - **Debugging:** support `SSLKEYLOGFILE` through `rustls::KeyLogFile`, so a
   failing handshake can be inspected in Wireshark.
 
@@ -1379,6 +1380,16 @@ Where the implementation deviates from, or adds to, the proposal above:
   hints, the offered and chosen signature schemes, and rustls debug logs.
 - **Request timeout** of 300 s on macOS/Linux: long enough for a keychain or
   PIN prompt in the middle of the handshake.
+- **Redirects (macOS/Linux) stay within the request's origin** (scheme, host,
+  port), at most 10, instead of 4.6's "like WinHTTP". The client certificate
+  belongs to the whole reqwest client, so a redirect to another origin would
+  offer it to a server nobody configured (reqwest drops `Authorization`
+  there, but not the certificate), and that server's cookies would be
+  returned as the SAP system's. Such a redirect is an error that names the
+  target origin. Windows is unchanged: WinHTTP's default policy follows any
+  redirect except HTTPS → HTTP, as the original tool did. Matching it would
+  mean `WINHTTP_OPTION_REDIRECT_POLICY_NEVER` and following same-origin
+  redirects by hand.
 - **Lenient request parsing:** `port`, `client` and parameter values may be
   JSON numbers or booleans, and `parameters` may be missing or `null`.
 - **Not done yet:** the macOS keychain end-to-end test in CI (11.1). It needs

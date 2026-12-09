@@ -354,3 +354,65 @@ fn token_without_pss_cannot_do_tls13() {
     assert_session(&response);
     assert_eq!(server.seen()[0].scheme, Some(RSA_PKCS1_SHA256));
 }
+
+#[test]
+fn redirects_within_the_origin_are_followed() {
+    let dir = tempfile::tempdir().unwrap();
+    let pki = TestPki::new("Jakub's Fantastic Test CA");
+    let client = ec_client(&pki, ECDSA_NISTP256_SHA256);
+    let server = TestServer::start(&pki, client.cert.clone(), &all_schemes(), TLS13);
+    server.redirect(
+        "/sap/bc/adt/discovery",
+        &server.url("/sap/bc/adt/core/discovery?sap-client=100"),
+    );
+
+    let response = fetch_set_cookies(
+        client.identity(),
+        &request(&server, Some(pki.write_ca(dir.path()))),
+    )
+    .unwrap();
+    assert_session(&response);
+    let seen = server.seen_at_least(2);
+    assert_eq!(seen.len(), 2, "{seen:?}");
+    assert!(
+        seen[1]
+            .request_head
+            .starts_with("GET /sap/bc/adt/core/discovery?sap-client=100 "),
+        "{}",
+        seen[1].request_head
+    );
+}
+
+#[test]
+fn redirects_to_another_origin_are_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let pki = TestPki::new("Jakub's Fantastic Test CA");
+    let client = ec_client(&pki, ECDSA_NISTP256_SHA256);
+    let sap = TestServer::start(&pki, client.cert.clone(), &all_schemes(), TLS13);
+    // Same host, another port: another origin, which also asks for a client
+    // certificate.
+    let elsewhere = TestServer::start(&pki, client.cert.clone(), &all_schemes(), TLS13);
+    sap.redirect(
+        "/sap/bc/adt/discovery",
+        &elsewhere.url("/fabulous/landing?sap-client=100"),
+    );
+
+    let result = fetch_set_cookies(
+        client.identity(),
+        &request(&sap, Some(pki.write_ca(dir.path()))),
+    );
+    let reached = elsewhere.seen();
+    assert!(
+        reached.is_empty(),
+        "followed the redirect to another origin, client certificate sent: {}",
+        reached[0].client_cert.is_some()
+    );
+    let err = format!("{:#}", result.unwrap_err());
+    assert!(
+        err.contains(&format!(
+            "redirected to another origin, https://127.0.0.1:{}",
+            elsewhere.port
+        )),
+        "{err}"
+    );
+}
