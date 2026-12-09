@@ -43,3 +43,24 @@ jobs:
         # --include-ignored runs the NSS end-to-end tests too (Linux only; they
         # need certutil and fail without it).
         run: cargo test --all-targets -- --include-ignored
+
+  msrv:
+    # Keeps rust-version in Cargo.toml true: the locked dependencies must build
+    # with it on every shipped target (each OS pulls in different crates).
+    name: msrv (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      # Keep in step with rust-version in Cargo.toml.
+      - uses: dtolnay/rust-toolchain@1.85.0
+
+      - name: Check
+        # cargo check does not link, so the Linux job needs no NSS packages.
+        run: cargo check --locked --all-targets
