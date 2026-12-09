@@ -9,6 +9,7 @@
 mod support;
 
 use std::io::Write;
+use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
@@ -294,4 +295,45 @@ fn nss_password_file() {
     assert!(!output.status.success());
     assert!(stderr.contains("was not accepted"), "{stderr}");
     assert!(stderr.contains("SEC_ERROR_BAD_PASSWORD"), "{stderr}");
+}
+
+#[test]
+fn warns_only_when_the_handshake_skipped_client_auth() {
+    const WARNING: &str = "did not request a client certificate";
+    let Some(certutil) = certutil() else {
+        return;
+    };
+    let db = NssDb::new(certutil, None);
+    let pki = TestPki::new("Jakub's Fantastic Test CA");
+    let ca = pki.write_ca(db.dir.path());
+    let server = TestServer::start_without_client_auth(&pki, TLS13);
+
+    // The handshake completed without a CertificateRequest: warn (check S2).
+    let output = plugin(&request(&db, &server, &ca, JAKUB_RSA));
+    assert_cookies(&output);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains(WARNING), "{stderr}");
+
+    // Nothing listens on the port: there was no handshake to judge.
+    let closed_port = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let mut refused = request(&db, &server, &ca, JAKUB_RSA);
+    refused["connection"]["port"] = closed_port.to_string().into();
+    let output = plugin(&refused);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success());
+    assert!(stderr.contains("Connection refused"), "{stderr}");
+    assert!(!stderr.contains(WARNING), "{stderr}");
+
+    // The server certificate is not trusted: the handshake stopped first.
+    let other_dir = tempfile::tempdir().unwrap();
+    let other_ca = TestPki::new("Some Other CA").write_ca(other_dir.path());
+    let output = plugin(&request(&db, &server, &other_ca, JAKUB_RSA));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success());
+    assert!(stderr.contains("UnknownIssuer"), "{stderr}");
+    assert!(!stderr.contains(WARNING), "{stderr}");
 }

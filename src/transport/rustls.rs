@@ -26,13 +26,16 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use rustls::client::ResolvesClientCert;
+use rustls::client::WebPkiServerVerifier;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::WebPkiSupportedAlgorithms;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::sign::{CertifiedKey, SigningKey};
-use rustls::{ClientConfig, DigitallySignedStruct, KeyLogFile, RootCertStore, SignatureScheme};
-use rustls_platform_verifier::BuilderVerifierExt;
+use rustls::{
+    ClientConfig, DigitallySignedStruct, DistinguishedName, KeyLogFile, RootCertStore,
+    SignatureScheme,
+};
 use x509_parser::prelude::FromDer;
 
 use crate::session::{HttpRequest, HttpResponse, Method};
@@ -54,8 +57,9 @@ pub struct ClientIdentity {
 
 /// Send `req` authenticated as `id` and collect the `Set-Cookie` headers.
 pub fn fetch_set_cookies(id: ClientIdentity, req: &HttpRequest) -> Result<HttpResponse> {
-    let resolver = Arc::new(FixedClientCert::new(id));
-    let config = client_config(Arc::clone(&resolver) as Arc<dyn ResolvesClientCert>, req)?;
+    let progress = Arc::new(HandshakeProgress::default());
+    let resolver = Arc::new(FixedClientCert::new(id, Arc::clone(&progress)));
+    let config = client_config(resolver, &progress, req)?;
 
     let client = reqwest::Client::builder()
         .tls_backend_preconfigured(config)
@@ -98,7 +102,10 @@ pub fn fetch_set_cookies(id: ClientIdentity, req: &HttpRequest) -> Result<HttpRe
         })
     });
 
-    if !resolver.was_requested() {
+    // Not judged by `result`: a server that asks late (renegotiation) often
+    // closes the connection when the client cannot answer, so the request
+    // fails exactly when this hint matters.
+    if progress.skipped_client_auth() {
         eprintln!(
             "warning: the server did not request a client certificate during the TLS \
              handshake. If it asks for one later (TLS 1.2 renegotiation or TLS 1.3 \
@@ -142,36 +149,47 @@ fn redirect_policy() -> reqwest::redirect::Policy {
     })
 }
 
-/// The rustls configuration for `req`, authenticating with `client_cert`.
-pub fn client_config(
-    client_cert: Arc<dyn ResolvesClientCert>,
+/// The rustls configuration for `req`, authenticating with `client_cert` and
+/// recording the handshake in `progress`.
+fn client_config(
+    client_cert: Arc<FixedClientCert>,
+    progress: &Arc<HandshakeProgress>,
     req: &HttpRequest,
 ) -> Result<ClientConfig> {
     let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let builder = ClientConfig::builder_with_provider(Arc::clone(&provider))
-        .with_safe_default_protocol_versions()
-        .context("cannot configure TLS")?;
-
-    let builder = if !req.verify_tls {
+    let verifier: Arc<dyn ServerCertVerifier> = if !req.verify_tls {
         crate::verbose!("Server certificate verification is disabled (verify: false)");
-        builder
-            .dangerous()
-            .with_custom_certificate_verifier(Arc::new(NoServerVerification(
-                provider.signature_verification_algorithms,
-            )))
+        Arc::new(NoServerVerification(
+            provider.signature_verification_algorithms,
+        ))
     } else if let Some(ca_file) = &req.ssl_server_cert {
         crate::verbose!(
             "Verifying the server with the CA certificate(s) in {}",
             ca_file.display()
         );
-        builder.with_root_certificates(load_roots(ca_file)?)
+        // What `with_root_certificates` builds: no revocation checks.
+        WebPkiServerVerifier::builder_with_provider(
+            Arc::new(load_roots(ca_file)?),
+            Arc::clone(&provider),
+        )
+        .build()
+        .context("cannot set up server certificate verification")?
     } else {
-        builder
-            .with_platform_verifier()
-            .context("cannot load the system trust store")?
+        Arc::new(
+            rustls_platform_verifier::Verifier::new(Arc::clone(&provider))
+                .context("cannot load the system trust store")?,
+        )
     };
 
-    let mut config = builder.with_client_cert_resolver(client_cert);
+    let mut config = ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .context("cannot configure TLS")?
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(RecordingVerifier {
+            inner: verifier,
+            progress: Arc::clone(progress),
+        }))
+        .with_client_cert_resolver(client_cert);
     config.key_log = Arc::new(KeyLogFile::new());
     Ok(config)
 }
@@ -197,23 +215,101 @@ pub fn load_roots(path: &Path) -> Result<RootCertStore> {
     Ok(roots)
 }
 
-/// Always offers the same identity, and remembers whether the server asked.
+/// How far the TLS handshake got, for the warning about a server that did not
+/// ask for the client certificate (check S2).
+#[derive(Debug, Default)]
+struct HandshakeProgress {
+    /// The server certificate arrived and was accepted.
+    server_verified: AtomicBool,
+    /// The server asked for a client certificate.
+    client_cert_requested: AtomicBool,
+}
+
+impl HandshakeProgress {
+    /// The server did not ask for a client certificate in a handshake that got
+    /// far enough to tell. rustls handles a CertificateRequest before it
+    /// verifies the server certificate (TLS 1.3: CertificateRequest precedes
+    /// Certificate; TLS 1.2: the certificate is verified at ServerHelloDone),
+    /// so once the server is verified, a missing request is final. Without a
+    /// verified server (DNS error, refused connection, untrusted certificate)
+    /// there is nothing to judge.
+    fn skipped_client_auth(&self) -> bool {
+        self.server_verified.load(Ordering::Relaxed)
+            && !self.client_cert_requested.load(Ordering::Relaxed)
+    }
+}
+
+/// The real server certificate verifier, recording when it accepts the server.
+#[derive(Debug)]
+struct RecordingVerifier {
+    inner: Arc<dyn ServerCertVerifier>,
+    progress: Arc<HandshakeProgress>,
+}
+
+impl ServerCertVerifier for RecordingVerifier {
+    fn verify_server_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        intermediates: &[CertificateDer<'_>],
+        server_name: &ServerName<'_>,
+        ocsp_response: &[u8],
+        now: UnixTime,
+    ) -> Result<ServerCertVerified, rustls::Error> {
+        let verified = self.inner.verify_server_cert(
+            end_entity,
+            intermediates,
+            server_name,
+            ocsp_response,
+            now,
+        )?;
+        self.progress.server_verified.store(true, Ordering::Relaxed);
+        Ok(verified)
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        self.inner.verify_tls12_signature(message, cert, dss)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        self.inner.verify_tls13_signature(message, cert, dss)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.inner.supported_verify_schemes()
+    }
+
+    fn requires_raw_public_keys(&self) -> bool {
+        self.inner.requires_raw_public_keys()
+    }
+
+    fn root_hint_subjects(&self) -> Option<&[DistinguishedName]> {
+        self.inner.root_hint_subjects()
+    }
+}
+
+/// Always offers the same identity, and records that the server asked.
 #[derive(Debug)]
 struct FixedClientCert {
     key: Arc<CertifiedKey>,
-    requested: AtomicBool,
+    progress: Arc<HandshakeProgress>,
 }
 
 impl FixedClientCert {
-    fn new(id: ClientIdentity) -> Self {
+    fn new(id: ClientIdentity, progress: Arc<HandshakeProgress>) -> Self {
         Self {
             key: Arc::new(CertifiedKey::new(id.chain, id.key)),
-            requested: AtomicBool::new(false),
+            progress,
         }
-    }
-
-    fn was_requested(&self) -> bool {
-        self.requested.load(Ordering::Relaxed)
     }
 }
 
@@ -223,7 +319,9 @@ impl ResolvesClientCert for FixedClientCert {
         root_hint_subjects: &[&[u8]],
         sigschemes: &[SignatureScheme],
     ) -> Option<Arc<CertifiedKey>> {
-        self.requested.store(true, Ordering::Relaxed);
+        self.progress
+            .client_cert_requested
+            .store(true, Ordering::Relaxed);
         if crate::diag::verbose() {
             eprintln!(
                 "Server requested a client certificate; accepted signature schemes: {sigschemes:?}"

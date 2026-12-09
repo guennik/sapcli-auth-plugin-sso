@@ -137,8 +137,32 @@ impl TestServer {
                 PrivateKeyDer::Pkcs8(pki.server_key.clone_key()),
             )
             .unwrap();
-        let config = Arc::new(config);
+        Self::listen(Arc::new(config), used_scheme)
+    }
 
+    /// Serve over TLS `versions` without ever asking for a client
+    /// certificate, like a server that would ask only later (check S2).
+    pub fn start_without_client_auth(
+        pki: &TestPki,
+        versions: &[&'static SupportedProtocolVersion],
+    ) -> TestServer {
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let config = ServerConfig::builder_with_provider(provider)
+            .with_protocol_versions(versions)
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(
+                pki.server_chain.clone(),
+                PrivateKeyDer::Pkcs8(pki.server_key.clone_key()),
+            )
+            .unwrap();
+        Self::listen(Arc::new(config), Arc::new(Mutex::new(None)))
+    }
+
+    fn listen(
+        config: Arc<ServerConfig>,
+        used_scheme: Arc<Mutex<Option<SignatureScheme>>>,
+    ) -> TestServer {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let seen = Arc::new(Mutex::new(Vec::new()));
