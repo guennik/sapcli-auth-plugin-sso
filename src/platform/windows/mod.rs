@@ -43,35 +43,69 @@ pub struct Store {
     store: CertStore,
 }
 
-/// A certificate from the store (our own reference, from
-/// CertDuplicateCertificateContext).
+/// A certificate from the store.
+///
+/// Invariant: `ctx` is a live, non-null CERT_CONTEXT, our own reference from
+/// CertDuplicateCertificateContext, released in `Drop`. Only
+/// [`WindowsIdentity::duplicate`] creates one, so whoever holds a
+/// `&WindowsIdentity` can rely on the context, without raw pointers in safe
+/// signatures.
 pub struct WindowsIdentity {
     ctx: *const CERT_CONTEXT,
 }
 
+impl WindowsIdentity {
+    /// Take our own reference to `ctx`.
+    ///
+    /// # Safety
+    /// `ctx` must be a live CERT_CONTEXT.
+    unsafe fn duplicate(ctx: *const CERT_CONTEXT) -> Option<Self> {
+        // SAFETY: `ctx` is live (caller); the duplicate is ours to free.
+        let ctx = unsafe { CertDuplicateCertificateContext(Some(ctx)) };
+        (!ctx.is_null()).then_some(Self { ctx })
+    }
+
+    /// The certificate context, valid for as long as `self`.
+    fn context(&self) -> &CERT_CONTEXT {
+        // SAFETY: the type invariant.
+        unsafe { &*self.ctx }
+    }
+
+    /// A certificate is usable only if Windows knows a private key for it.
+    fn has_private_key(&self) -> bool {
+        [
+            CERT_KEY_PROV_INFO_PROP_ID,
+            CERT_NCRYPT_KEY_HANDLE_PROP_ID,
+            CERT_KEY_CONTEXT_PROP_ID,
+        ]
+        .into_iter()
+        .any(|prop| {
+            let mut size = 0u32;
+            // SAFETY: the context is live (type invariant); size query only.
+            unsafe { CertGetCertificateContextProperty(self.ctx, prop, None, &mut size) }.is_ok()
+        })
+    }
+}
+
 impl Drop for WindowsIdentity {
     fn drop(&mut self) {
-        if !self.ctx.is_null() {
-            // SAFETY: we own this reference.
-            unsafe {
-                let _ = CertFreeCertificateContext(Some(self.ctx));
-            }
+        // SAFETY: we own this reference (type invariant).
+        unsafe {
+            let _ = CertFreeCertificateContext(Some(self.ctx));
         }
     }
 }
 
 impl Identity for WindowsIdentity {
     fn cert_der(&self) -> &[u8] {
-        // SAFETY: the context is live for as long as `self`.
-        unsafe {
-            let ctx = &*self.ctx;
-            std::slice::from_raw_parts(ctx.pbCertEncoded, ctx.cbCertEncoded as usize)
-        }
+        let ctx = self.context();
+        // SAFETY: the encoded certificate lives as long as the context.
+        unsafe { std::slice::from_raw_parts(ctx.pbCertEncoded, ctx.cbCertEncoded as usize) }
     }
 
     fn native_subject(&self) -> Option<String> {
-        // SAFETY: the context and its CERT_INFO are live for as long as `self`.
-        unsafe { cert_name_to_string(&(*(*self.ctx).pCertInfo).Subject) }
+        // SAFETY: the CERT_INFO lives as long as the context.
+        unsafe { cert_name_to_string(&(*self.context().pCertInfo).Subject) }
     }
 }
 
@@ -115,10 +149,11 @@ impl IdentityStore for Store {
             if ctx.is_null() {
                 break;
             }
-            if has_private_key(ctx.cast_const()) {
-                // SAFETY: `ctx` is valid; the duplicate is ours to free.
-                let dup = unsafe { CertDuplicateCertificateContext(Some(ctx.cast_const())) };
-                identities.push(WindowsIdentity { ctx: dup });
+            // SAFETY: `ctx` is live until the next CertEnumCertificatesInStore.
+            if let Some(identity) = unsafe { WindowsIdentity::duplicate(ctx.cast_const()) } {
+                if identity.has_private_key() {
+                    identities.push(identity);
+                }
             }
             prev = ctx;
         }
@@ -126,23 +161,8 @@ impl IdentityStore for Store {
     }
 
     fn fetch_set_cookies(&self, id: &WindowsIdentity, req: &HttpRequest) -> Result<HttpResponse> {
-        winhttp::send(id.ctx, req)
+        winhttp::send(id, req)
     }
-}
-
-/// A certificate is usable only if Windows knows a private key for it.
-fn has_private_key(ctx: *const CERT_CONTEXT) -> bool {
-    [
-        CERT_KEY_PROV_INFO_PROP_ID,
-        CERT_NCRYPT_KEY_HANDLE_PROP_ID,
-        CERT_KEY_CONTEXT_PROP_ID,
-    ]
-    .into_iter()
-    .any(|prop| {
-        let mut size = 0u32;
-        // SAFETY: size query only (no buffer).
-        unsafe { CertGetCertificateContextProperty(ctx, prop, None, &mut size) }.is_ok()
-    })
 }
 
 /// CertNameToStrW with CERT_X500_NAME_STR | CERT_NAME_STR_REVERSE_FLAG.

@@ -12,6 +12,7 @@ use windows::Win32::Networking::WinHttp::*;
 use windows::Win32::Security::Cryptography::CERT_CONTEXT;
 use windows::core::PCWSTR;
 
+use super::WindowsIdentity;
 use super::error::winhttp_error_message;
 use crate::session::{HttpRequest, HttpResponse};
 
@@ -34,9 +35,9 @@ impl Drop for WinHttpHandle {
     }
 }
 
-/// Send `req` with the client certificate `cert` and collect the response's
-/// status and `Set-Cookie` headers.
-pub fn send(cert: *const CERT_CONTEXT, req: &HttpRequest) -> Result<HttpResponse> {
+/// Send `req` with the client certificate of `identity` and collect the
+/// response's status and `Set-Cookie` headers.
+pub(super) fn send(identity: &WindowsIdentity, req: &HttpRequest) -> Result<HttpResponse> {
     // 1. Crack the URL into components.
     let url_w = wide(&req.url);
     let mut comps = URL_COMPONENTS {
@@ -127,10 +128,16 @@ pub fn send(cert: *const CERT_CONTEXT, req: &HttpRequest) -> Result<HttpResponse
     // retry. Setting it up front is simpler and always works when we already
     // know we want to authenticate.
     //
-    // WinHTTP duplicates the CERT_CONTEXT internally.
-    // SAFETY: `cert` is a live CERT_CONTEXT owned by the identity.
+    // The option buffer is the CERT_CONTEXT struct itself; WinHTTP duplicates
+    // the context internally.
+    let cert: &CERT_CONTEXT = identity.context();
+    // SAFETY: `cert` is a valid reference to a context CryptoAPI allocated, so
+    // all size_of::<CERT_CONTEXT>() bytes of it are readable for the borrow.
     let cert_bytes = unsafe {
-        std::slice::from_raw_parts(cert as *const u8, std::mem::size_of::<CERT_CONTEXT>())
+        std::slice::from_raw_parts(
+            (cert as *const CERT_CONTEXT).cast::<u8>(),
+            std::mem::size_of::<CERT_CONTEXT>(),
+        )
     };
     unsafe {
         WinHttpSetOption(
