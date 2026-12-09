@@ -31,7 +31,7 @@ struct Cli {
     verbose: bool,
 
     /// NSS database to use, e.g. sql:$HOME/.pki/nssdb (same as the nss_db parameter)
-    #[cfg(all(unix, not(target_os = "macos")))]
+    #[cfg(nss_backend)]
     #[arg(long, global = true, value_name = "DIR")]
     nss_db: Option<String>,
 
@@ -97,14 +97,14 @@ fn plugin() -> Result<()> {
 fn cli_parameters(cli: &Cli) -> PluginParameters {
     #[allow(unused_mut)]
     let mut params = PluginParameters::new();
-    #[cfg(all(unix, not(target_os = "macos")))]
+    #[cfg(nss_backend)]
     if let Some(db) = &cli.nss_db {
         params.insert(
             sap_http_session_initializer::protocol::PARAM_NSS_DB,
             db.clone(),
         );
     }
-    #[cfg(not(all(unix, not(target_os = "macos"))))]
+    #[cfg(not(nss_backend))]
     let _ = cli;
     params
 }

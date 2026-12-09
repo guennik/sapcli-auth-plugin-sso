@@ -636,8 +636,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     Emitter::default().add_instructions(&git)?.emit()?;
 
     let family = std::env::var("CARGO_CFG_TARGET_FAMILY").unwrap_or_default();
-    let os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
-    if family == "unix" && os != "macos" {
+    let vendor = std::env::var("CARGO_CFG_TARGET_VENDOR").unwrap_or_default();
+    // The only place that decides "NSS backend": the code uses cfg(nss_backend).
+    println!("cargo::rustc-check-cfg=cfg(nss_backend)");
+    if family.split(',').any(|f| f == "unix") && vendor != "apple" {
+        println!("cargo::rustc-cfg=nss_backend");
         // nss.pc comes from nss-devel (Fedora/RHEL/Alma) or libnss3-dev (Debian/Ubuntu).
         // CERT_GetCertificateDer() appeared in NSS 3.44.
         pkg_config::Config::new().atleast_version("3.44").probe("nss")?;
@@ -1359,6 +1362,11 @@ Where the implementation deviates from, or adds to, the proposal above:
   3.44): `CERT_GetCertificateDer()` (3.44) gives the DER without depending on
   the `CERTCertificate` struct layout. All other FFI layouts were checked
   against the NSS 3.124 headers.
+- **Backend selection in one place:** `build.rs` decides which targets use
+  NSS (Unix, but not Apple), links it, and emits `cfg(nss_backend)`, which
+  the code, the `--nss-db` option and the NSS e2e tests use. So the code and
+  the linking cannot disagree. iOS and the other Apple systems hit the
+  "unsupported platform" compile error.
 - **NSS headers are not needed to build.** `build.rs` uses pkg-config when
   `nss.pc` exists; otherwise it links `-lnss3 -lnssutil3 -lnspr4` from the
   default library path with a warning (`NSS_LIB_DIR` overrides it).

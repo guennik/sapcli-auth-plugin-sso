@@ -64,7 +64,8 @@ pub mod windows;
 #[cfg(target_os = "macos")]
 pub mod keychain;
 
-#[cfg(all(unix, not(target_os = "macos")))]
+// nss_backend comes from build.rs, which also links NSS: Unix, but not Apple.
+#[cfg(nss_backend)]
 pub mod nss;
 
 #[cfg(windows)]
@@ -73,8 +74,10 @@ pub use self::windows::Store as NativeStore;
 #[cfg(target_os = "macos")]
 pub use self::keychain::Store as NativeStore;
 
-#[cfg(all(unix, not(target_os = "macos")))]
+#[cfg(nss_backend)]
 pub use self::nss::Store as NativeStore;
 
-#[cfg(not(any(windows, unix)))]
-compile_error!("unsupported platform: no certificate store backend");
+#[cfg(not(any(windows, target_os = "macos", nss_backend)))]
+compile_error!(
+    "unsupported platform: no certificate store backend (Windows, macOS, or a non-Apple Unix with NSS)"
+);

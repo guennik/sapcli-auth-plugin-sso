@@ -6,7 +6,7 @@
 //! so the tests are `#[ignore]`d and reported as ignored by a plain
 //! `cargo test`. Run them with `cargo test -- --include-ignored` (CI does);
 //! then a missing certutil fails them instead of letting them pass silently.
-#![cfg(all(unix, not(target_os = "macos")))]
+#![cfg(nss_backend)] // set by build.rs on the targets that use NSS
 
 mod support;
 

@@ -8,14 +8,20 @@ fn main() -> Result<(), Box<dyn Error>> {
     let git = GitclBuilder::default().sha(true).branch(true).build()?;
     Emitter::default().add_instructions(&git)?.emit()?;
 
-    // Decide by the *target* OS (CARGO_CFG_TARGET_*), not by cfg!() which
-    // describes the host and would break cross-compilation.
-    let os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    // The one place that decides which targets use the NSS backend: Unix, but
+    // not Apple (macOS has the Keychain backend; iOS and the other Apple
+    // systems are unsupported). The Rust code uses cfg(nss_backend), so the
+    // code and the linking cannot disagree. Decide by the *target*
+    // (CARGO_CFG_TARGET_*), not by cfg!() which describes the host and would
+    // break cross-compilation.
+    println!("cargo::rustc-check-cfg=cfg(nss_backend)");
+    let vendor = env::var("CARGO_CFG_TARGET_VENDOR").unwrap_or_default();
     let is_unix = env::var("CARGO_CFG_TARGET_FAMILY")
         .unwrap_or_default()
         .split(',')
         .any(|family| family == "unix");
-    if is_unix && os != "macos" && os != "ios" {
+    if is_unix && vendor != "apple" {
+        println!("cargo::rustc-cfg=nss_backend");
         link_nss();
     }
     Ok(())
