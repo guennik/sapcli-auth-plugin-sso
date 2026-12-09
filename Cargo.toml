@@ -56,7 +56,9 @@ security-framework-sys = "2"
 core-foundation = "0.10"
 
 [build-dependencies]
-vergen-gitcl = { version = "9", features = ["build", "cargo"] }
+# Only VERGEN_GIT_SHA / VERGEN_GIT_BRANCH. 1.x (vergen 9.0, Rust 1.81): 9.1 needs
+# Rust 1.88, above rust-version.
+vergen-gitcl = "1"
 pkg-config = "0.3"   # unconditional; build.rs decides by the *target* OS
 
 [target.'cfg(not(windows))'.dev-dependencies]
