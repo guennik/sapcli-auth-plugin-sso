@@ -1373,6 +1373,12 @@ Where the implementation deviates from, or adds to, the proposal above:
 - **Client chain:** NSS sends the leaf plus the intermediates
   `CERT_CertChainFromCert` finds, and macOS the ones SecTrust finds, never
   the root. That matches SChannel, instead of the conditional rule in 8.2.
+- **Control characters in names are escaped** (`\n`, `\u{1b}`, ...),
+  deliberately unlike CertNameToStr. Certificate data, and the CA names a
+  server sends (shown with `--verbose`), then cannot inject terminal
+  sequences or split a `list-my-certs` line, and what `list-my-certs` prints
+  still works as `cert_subject`. The Windows-native string is escaped the
+  same way before the comparison in `list-my-certs`.
 - **Subject matching on Windows also accepts the `CertNameToStrW` string**
   during the transition, so existing configurations keep working even where
   the shared formatter differs. `list-my-certs` reports every difference, not

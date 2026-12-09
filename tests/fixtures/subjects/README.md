@@ -35,3 +35,4 @@ All certificates here are synthetic, generated with OpenSSL:
 | `leading_space` | quoting of leading/trailing spaces |
 | `windows_names` | Windows names `E`, `S`, `L`, `T`, `G`, `SN`, `SERIALNUMBER`, `DC` |
 | `unknown_oid` | `OID.x.y.z=` for UID and organizationIdentifier |
+| `control_chars` | control characters (an ESC color sequence, a newline) escaped as `\u{1b}`, `\n`: deliberately **unlike** CertNameToStr, which prints them raw |

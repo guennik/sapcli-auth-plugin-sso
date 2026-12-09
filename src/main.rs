@@ -147,6 +147,8 @@ fn list_my_certs(cli: &Cli) -> Result<()> {
         // Migration safety net: the shared formatter must reproduce what
         // Windows printed (CertNameToStrW); report any difference.
         if let Some(native) = identity.native_subject() {
+            // Same escaping as the shared formatter: no raw control characters.
+            let native = cert::printable(&native);
             if native != info.subject {
                 eprintln!(
                     "  ^ note: Windows formats this subject as \"{native}\"; both forms are \

@@ -5,6 +5,7 @@
 //! `list-my-certs` prints the same line on Windows, macOS and Linux, and that
 //! line is exactly what goes into the `cert_subject` parameter.
 
+use std::borrow::Cow;
 use std::fmt;
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -293,7 +294,10 @@ pub fn decode_value(value: &Any<'_>) -> String {
     }
 }
 
-/// Quote a value the way CertNameToStr does with CERT_X500_NAME_STR.
+/// Quote a value the way CertNameToStr does with CERT_X500_NAME_STR, then
+/// escape control characters (see [`printable`]; CertNameToStr leaves them
+/// raw). Every name this tool prints goes through here, including the CA
+/// names a server sends.
 fn quote_value(value: &str) -> String {
     let is_space = |c: char| matches!(c, ' ' | '\t' | '\n' | '\x0B' | '\x0C' | '\r');
     let needs_quotes = value.starts_with(is_space)
@@ -301,11 +305,31 @@ fn quote_value(value: &str) -> String {
         || value
             .chars()
             .any(|c| matches!(c, ',' | '+' | '=' | '"' | '<' | '>' | '#' | ';' | '\n'));
-    if needs_quotes {
+    let quoted = if needs_quotes {
         format!("\"{}\"", value.replace('"', "\"\""))
     } else {
         value.to_string()
+    };
+    printable(&quoted).into_owned()
+}
+
+/// `text` with control characters (C0, DEL, C1: ESC, newline, ...) escaped as
+/// `\n`, `\u{1b}`, ..., so certificate or server data can neither send
+/// terminal sequences nor split the one-line-per-certificate output.
+/// Everything else, non-ASCII letters included, stays as it is.
+pub fn printable(text: &str) -> Cow<'_, str> {
+    if !text.chars().any(char::is_control) {
+        return Cow::Borrowed(text);
     }
+    let mut escaped = String::with_capacity(text.len() + 8);
+    for c in text.chars() {
+        if c.is_control() {
+            escaped.extend(c.escape_default());
+        } else {
+            escaped.push(c);
+        }
+    }
+    Cow::Owned(escaped)
 }
 
 /// Normalization used to compare a subject with `cert_subject`:
@@ -483,6 +507,24 @@ pub fn select<I>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn printable_escapes_only_control_characters() {
+        assert!(matches!(
+            printable("CN=Jakub Filák, O=sapcli Fans"),
+            Cow::Borrowed(_)
+        ));
+        assert_eq!(
+            printable("Jakub \x1b[31mthe Red\x1b[0m"),
+            "Jakub \\u{1b}[31mthe Red\\u{1b}[0m"
+        );
+        assert_eq!(
+            printable("Calisthenics\nand\tPhilosophy\r"),
+            "Calisthenics\\nand\\tPhilosophy\\r"
+        );
+        // DEL and the C1 control CSI (U+009B), an 8-bit ESC [.
+        assert_eq!(printable("WILL\x7fWIN\u{9b}2J"), "WILL\\u{7f}WIN\\u{9b}2J");
+    }
 
     const CLIENT_AUTH: &[u8] = include_bytes!("../tests/fixtures/selection/client_auth.der");
     const CLIENT_AUTH_RENEWED: &[u8] =
