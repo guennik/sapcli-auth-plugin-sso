@@ -3,8 +3,10 @@
 //! Everything here writes to **stderr**. In plugin mode stdout carries only
 //! the JSON response for sapcli, and stderr is visible to the user and may end
 //! up in logs, so secrets (Authorization values, cookie values, the raw
-//! request) are never printed; see [`mask`].
+//! request) are never printed; see [`mask`]. Types that hold a secret
+//! implement `Debug` by hand with [`Secret`], so `{:?}` is safe as well.
 
+use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 static VERBOSE: AtomicBool = AtomicBool::new(false);
@@ -89,6 +91,24 @@ pub fn mask(value: &str) -> String {
     format!("<redacted, {} chars>", value.chars().count())
 }
 
+/// `Debug` stand-in for a secret field: shows the shape of the value, never
+/// the value itself.
+pub enum Secret<'a> {
+    /// An `Authorization` value: [`mask`]ed, the scheme word stays.
+    Authorization(&'a str),
+    /// Any other secret, e.g. a cookie value: only its length.
+    Value(&'a str),
+}
+
+impl fmt::Debug for Secret<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Secret::Authorization(value) => f.write_str(&mask(value)),
+            Secret::Value(value) => write!(f, "<redacted, {} chars>", value.chars().count()),
+        }
+    }
+}
+
 /// Minimal `log` backend: rustls and reqwest debug output to stderr.
 #[cfg(not(windows))]
 mod logger {
@@ -139,6 +159,20 @@ mod tests {
         assert_eq!(mask("THE_BEST_SECRET"), "<redacted, 15 chars>");
         assert_eq!(mask("a=b c"), "<redacted, 5 chars>");
         assert_eq!(mask(""), "<redacted, 0 chars>");
+    }
+
+    #[test]
+    fn secret_debug_hides_the_value() {
+        assert_eq!(
+            format!("{:?}", Secret::Authorization("Bearer WILL_WIN")),
+            "Bearer <redacted, 8 chars>"
+        );
+        // Unlike `mask`, a first word is not kept: cookie values may decode
+        // to text with spaces.
+        assert_eq!(
+            format!("{:?}", Secret::Value("Jakub VICTORIOUS")),
+            "<redacted, 16 chars>"
+        );
     }
 
     #[test]

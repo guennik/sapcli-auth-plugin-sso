@@ -10,6 +10,8 @@ use std::fmt;
 use serde::de::{self, Deserializer};
 use serde::{Deserialize, Serialize};
 
+use crate::diag::Secret;
+
 /// Plugin parameter: subject of the client certificate to use.
 pub const PARAM_CERT_SUBJECT: &str = "cert_subject";
 /// Plugin parameter: value of an `Authorization` header to send.
@@ -41,9 +43,16 @@ pub struct Connection {
 
 /// `parameters` part of the request: the `auth_plugin.parameters` mapping
 /// from the sapcli configuration. Scalars are kept as strings, `null` values
-/// are dropped.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// are dropped. `Debug` shows only the names, because values may be secrets
+/// (`auth`).
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct PluginParameters(BTreeMap<String, String>);
+
+impl fmt::Debug for PluginParameters {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_set().entries(self.names()).finish()
+    }
+}
 
 impl PluginParameters {
     pub fn new() -> Self {
@@ -118,8 +127,9 @@ impl PluginRequest {
     }
 }
 
-/// One cookie in the format sapcli expects.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// One cookie in the format sapcli expects. `Debug` redacts the value, which
+/// is the session.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SapcliCookie {
     pub name: String,
     pub value: String,
@@ -131,6 +141,28 @@ pub struct SapcliCookie {
     pub expires: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub secure: Option<bool>,
+}
+
+impl fmt::Debug for SapcliCookie {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Destructured, so that a new field cannot be forgotten here.
+        let Self {
+            name,
+            value,
+            domain,
+            path,
+            expires,
+            secure,
+        } = self;
+        f.debug_struct("SapcliCookie")
+            .field("name", name)
+            .field("value", &Secret::Value(value))
+            .field("domain", domain)
+            .field("path", path)
+            .field("expires", expires)
+            .field("secure", secure)
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -1,6 +1,7 @@
 //! The shared flow: sapcli connection → HTTP request → client certificate →
 //! `Set-Cookie` headers → sapcli cookie response. Identical on all platforms.
 
+use std::fmt;
 use std::path::PathBuf;
 
 use anyhow::{Result, bail};
@@ -8,6 +9,7 @@ use cookie::Cookie;
 use time::{Duration, OffsetDateTime};
 
 use crate::cert;
+use crate::diag::Secret;
 use crate::platform::{IdentityStore, NativeStore};
 use crate::protocol::{
     Connection, CookieContent, PARAM_AUTH, PARAM_CERT_SUBJECT, PluginParameters, PluginRequest,
@@ -32,8 +34,9 @@ impl Method {
     }
 }
 
-/// The request that opens the session.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// The request that opens the session. `Debug` masks the `Authorization`
+/// value.
+#[derive(Clone, PartialEq, Eq)]
 pub struct HttpRequest {
     /// `{proto}://{ashost}:{port}{path}?sap-client={client}`
     pub url: String,
@@ -80,11 +83,70 @@ impl HttpRequest {
     }
 }
 
-/// What the transport returns.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+impl fmt::Debug for HttpRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Destructured, so that a new field cannot be forgotten here.
+        let Self {
+            url,
+            method,
+            verify_tls,
+            authorization,
+            ssl_server_cert,
+        } = self;
+        f.debug_struct("HttpRequest")
+            .field("url", url)
+            .field("method", method)
+            .field("verify_tls", verify_tls)
+            .field(
+                "authorization",
+                &authorization.as_deref().map(Secret::Authorization),
+            )
+            .field("ssl_server_cert", ssl_server_cert)
+            .finish()
+    }
+}
+
+/// What the transport returns. `Debug` shows only the cookie names; the
+/// values are the session.
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct HttpResponse {
     pub status: u16,
     pub set_cookies: Vec<String>,
+}
+
+impl fmt::Debug for HttpResponse {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        /// `NAME=<redacted>` for one `Set-Cookie` line.
+        struct NameOnly<'a>(&'a str);
+        impl fmt::Debug for NameOnly<'_> {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                match cookie_name(self.0) {
+                    Some(name) => write!(f, "{name}=<redacted>"),
+                    None => f.write_str("<malformed, redacted>"),
+                }
+            }
+        }
+
+        let Self {
+            status,
+            set_cookies,
+        } = self;
+        f.debug_struct("HttpResponse")
+            .field("status", status)
+            .field(
+                "set_cookies",
+                &set_cookies
+                    .iter()
+                    .map(|line| NameOnly(line))
+                    .collect::<Vec<_>>(),
+            )
+            .finish()
+    }
+}
+
+/// The cookie name of a `Set-Cookie` line, or `None` if it has no `=`.
+fn cookie_name(set_cookie: &str) -> Option<&str> {
+    set_cookie.split_once('=').map(|(name, _)| name.trim())
 }
 
 /// Handle one plugin request with the platform's keystore.
@@ -126,13 +188,10 @@ pub fn run<S: IdentityStore>(
 
 /// Log the outcome on stderr: status and cookie *names* only.
 fn report(response: &HttpResponse) {
-    let names: Vec<String> = response
+    let names: Vec<&str> = response
         .set_cookies
         .iter()
-        .map(|line| match line.split_once('=') {
-            Some((name, _)) => name.trim().to_string(),
-            None => "<malformed>".to_string(),
-        })
+        .map(|line| cookie_name(line).unwrap_or("<malformed>"))
         .collect();
     if names.is_empty() {
         eprintln!(

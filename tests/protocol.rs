@@ -2,7 +2,7 @@
 //! response JSON. Runs on every OS.
 
 use sap_http_session_initializer::protocol::{PluginParameters, PluginRequest};
-use sap_http_session_initializer::session::{HttpRequest, Method, cookie_response};
+use sap_http_session_initializer::session::{HttpRequest, HttpResponse, Method, cookie_response};
 use time::OffsetDateTime;
 
 #[test]
@@ -83,5 +83,52 @@ fn response_json_is_byte_compatible_with_the_windows_tool() {
     assert_eq!(
         serde_json::to_string(&response).unwrap(),
         r#"{"message":"Request handled successfully","expiration":"2026-12-02T00:00:00+00:00","content":{"type":"cookie","cookies":[{"name":"SAP_SESSIONID_FAB_100","value":"VICTORIOUS=","path":"/","secure":true},{"name":"MYSAPSSO2","value":"WILL_WIN","domain":"example.org","path":"/","expires":"2026-12-02 10:00:00 +00:00:00"}]}}"#
+    );
+}
+
+#[test]
+fn debug_output_never_shows_secrets() {
+    const AUTH: &str = "SmFrdWI6aXNfYXdlc29tZQ==";
+    const SESSION: &str = "VICTORIOUS";
+    let request: PluginRequest = serde_json::from_str(&format!(
+        r#"{{"connection": {{"proto": "https", "ashost": "cool-dev-abap.example.org",
+            "client": "100", "port": "50001", "type": "adt",
+            "path": "/sap/bc/adt/discovery", "verify": true}},
+            "parameters": {{"cert_subject": "CN=Jakub the Victorious", "auth": "Basic {AUTH}"}}}}"#
+    ))
+    .unwrap();
+    let http = HttpRequest::from_connection(&request.connection, &request.parameters).unwrap();
+    let response = HttpResponse {
+        status: 200,
+        set_cookies: vec![format!(
+            "SAP_SESSIONID_FAB_100={SESSION}%3D; path=/; secure"
+        )],
+    };
+    let now = OffsetDateTime::from_unix_timestamp(1_796_166_000).unwrap();
+    let cookies = cookie_response(&response.set_cookies, now);
+
+    let printed = [
+        format!("{request:?}"),
+        format!("{:#?}", request.parameters),
+        format!("{http:?}"),
+        format!("{response:?}"),
+        format!("{cookies:#?}"),
+    ];
+    for debug in &printed {
+        assert!(!debug.contains(AUTH), "the auth value leaks: {debug}");
+        assert!(!debug.contains(SESSION), "a cookie value leaks: {debug}");
+    }
+    // The names are still there to debug with.
+    assert!(printed[0].contains("\"auth\""), "{}", printed[0]);
+    assert!(printed[2].contains("Basic <redacted"), "{}", printed[2]);
+    assert!(
+        printed[3].contains("SAP_SESSIONID_FAB_100"),
+        "{}",
+        printed[3]
+    );
+    assert!(
+        printed[4].contains("SAP_SESSIONID_FAB_100"),
+        "{}",
+        printed[4]
     );
 }
