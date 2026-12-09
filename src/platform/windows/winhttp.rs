@@ -10,7 +10,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use windows::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, GetLastError};
 use windows::Win32::Networking::WinHttp::*;
 use windows::Win32::Security::Cryptography::CERT_CONTEXT;
-use windows::core::PCWSTR;
+use windows::core::{PCWSTR, PWSTR};
 
 use super::WindowsIdentity;
 use super::error::winhttp_error_message;
@@ -19,6 +19,38 @@ use crate::session::{HttpRequest, HttpResponse};
 /// Convert a Rust &str into a NUL-terminated UTF-16 Vec<u16>.
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+/// A component WinHttpCrackUrl located in `url` (pointer + length into it).
+/// Empty if the component is missing; never reads through a NULL pointer.
+///
+/// # Safety
+/// `ptr` and `len` must come from WinHttpCrackUrl run on `url`.
+unsafe fn component(url: &[u16], ptr: PWSTR, len: u32) -> &[u16] {
+    if ptr.is_null() || len == 0 {
+        return &[];
+    }
+    debug_assert!(url.as_ptr_range().contains(&ptr.0.cast_const()));
+    // SAFETY: WinHttpCrackUrl points into `url`, which the result borrows.
+    unsafe { std::slice::from_raw_parts(ptr.0, len as usize) }
+}
+
+/// The object name for WinHttpOpenRequest, NUL-terminated: the path (`/` if
+/// empty) and the query. WinHttpCrackUrl's extra info is `?query#fragment`;
+/// a fragment is never sent to the server.
+fn object_name(path: &[u16], extra_info: &[u16]) -> Vec<u16> {
+    let query = match extra_info.iter().position(|&c| c == u16::from(b'#')) {
+        Some(fragment) => &extra_info[..fragment],
+        None => extra_info,
+    };
+    let mut name: Vec<u16> = if path.is_empty() {
+        vec![u16::from(b'/')]
+    } else {
+        path.to_vec()
+    };
+    name.extend_from_slice(query);
+    name.push(0);
+    name
 }
 
 /// RAII wrapper for WinHTTP handles (HINTERNET).
@@ -59,25 +91,18 @@ pub(super) fn send(identity: &WindowsIdentity, req: &HttpRequest) -> Result<Http
         bail!("Only HTTPS URLs are supported (client-cert auth requires TLS)");
     }
 
-    // SAFETY: pointer + length into `url_w`, set by WinHttpCrackUrl.
-    let host = unsafe {
-        std::slice::from_raw_parts(comps.lpszHostName.0, comps.dwHostNameLength as usize)
+    // SAFETY: all three were set by WinHttpCrackUrl on `url_w`.
+    let (host, path, extra_info) = unsafe {
+        (
+            component(&url_w, comps.lpszHostName, comps.dwHostNameLength),
+            component(&url_w, comps.lpszUrlPath, comps.dwUrlPathLength),
+            component(&url_w, comps.lpszExtraInfo, comps.dwExtraInfoLength),
+        )
     };
     let mut host_z: Vec<u16> = host.to_vec();
     host_z.push(0);
-
-    // path + extra (query string) concatenated; WinHttpOpenRequest wants the
-    // object name including query.
-    let path_len = comps.dwUrlPathLength as usize + comps.dwExtraInfoLength as usize;
-    let path_z: Vec<u16> = if path_len == 0 {
-        wide("/")
-    } else {
-        // SAFETY: path and extra info are contiguous in `url_w`.
-        let p = unsafe { std::slice::from_raw_parts(comps.lpszUrlPath.0, path_len) };
-        let mut v = p.to_vec();
-        v.push(0);
-        v
-    };
+    // WinHttpOpenRequest wants the object name including the query.
+    let path_z = object_name(path, extra_info);
 
     let method_w = wide(req.method.as_str());
     let agent_w = wide("wincertauth/0.1");
@@ -261,4 +286,44 @@ fn read_cookies(request: *mut c_void) -> Result<Vec<String>> {
         cookies.push(String::from_utf16_lossy(&buf[..end]));
     }
     Ok(cookies)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn name(path: &str, extra_info: &str) -> String {
+        let path: Vec<u16> = path.encode_utf16().collect();
+        let extra_info: Vec<u16> = extra_info.encode_utf16().collect();
+        let mut name = object_name(&path, &extra_info);
+        assert_eq!(name.pop(), Some(0), "NUL-terminated");
+        String::from_utf16(&name).unwrap()
+    }
+
+    #[test]
+    fn object_name_is_path_and_query() {
+        assert_eq!(
+            name("/sap/bc/adt/discovery", "?sap-client=100"),
+            "/sap/bc/adt/discovery?sap-client=100"
+        );
+        assert_eq!(name("/sap/bc/adt/discovery", ""), "/sap/bc/adt/discovery");
+    }
+
+    #[test]
+    fn object_name_never_starts_without_a_slash() {
+        assert_eq!(name("", "?sap-client=100"), "/?sap-client=100");
+        assert_eq!(name("", ""), "/");
+    }
+
+    #[test]
+    fn object_name_drops_the_fragment() {
+        assert_eq!(
+            name(
+                "/sap/bc/adt/discovery",
+                "?sap-client=100#jakub-is-victorious"
+            ),
+            "/sap/bc/adt/discovery?sap-client=100"
+        );
+        assert_eq!(name("/fabulous", "#only-a-fragment"), "/fabulous");
+    }
 }
