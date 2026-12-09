@@ -29,7 +29,7 @@ All certificates here are synthetic, generated with OpenSSL:
 | `simple` | UTF8String values, PrintableString country |
 | `printable` | PrintableString values |
 | `bmpstring` | BMPString (UTF-16) values with a non-ASCII character |
-| `teletex` | T61String holding UTF-8 bytes |
+| `teletex` | T61String holding Latin-1 bytes (`é` as `0xE9`, not valid UTF-8): the Latin-1 fallback. OpenSSL writes T61String this way; T61String with UTF-8 bytes is covered by the `decode_value` unit test in `src/cert.rs` |
 | `multivalued` | multi-valued RDN (`CN + OU`, DER order) |
 | `special_chars` | quoting of `,` `+` `"` |
 | `leading_space` | quoting of leading/trailing spaces |
