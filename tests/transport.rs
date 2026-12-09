@@ -303,6 +303,15 @@ fn server_rejects_a_different_client_certificate() {
         &request(&server, Some(pki.write_ca(dir.path()))),
     );
     assert!(result.is_err(), "{result:?}");
+    // The handshake got as far as the client certificate, and the test
+    // server's verifier turned it down; the client only sees a generic alert.
+    let seen = &server.seen()[0];
+    assert!(
+        seen.error
+            .as_deref()
+            .is_some_and(|err| err.contains("not the client certificate Jakub expected")),
+        "{seen:?}"
+    );
 }
 
 #[test]
@@ -334,14 +343,23 @@ fn token_without_pss_cannot_do_tls13() {
         }
     };
 
-    // TLS 1.3 allows only RSA-PSS: no usable scheme, no client certificate.
+    // TLS 1.3 allows only RSA-PSS: no usable scheme, so the client sends an
+    // empty Certificate message and the server, which requires one, refuses.
     let server = TestServer::start(&pki, client.cert.clone(), &all_schemes(), TLS13);
+    let err = fetch_set_cookies(
+        identity(),
+        &request(&server, Some(pki.write_ca(dir.path()))),
+    )
+    .unwrap_err();
+    let err = format!("{err:#}");
+    assert!(err.contains("CertificateRequired"), "{err}");
+    let seen = &server.seen()[0];
+    assert_eq!(seen.scheme, None, "nothing may have been signed: {seen:?}");
     assert!(
-        fetch_set_cookies(
-            identity(),
-            &request(&server, Some(pki.write_ca(dir.path())))
-        )
-        .is_err()
+        seen.error
+            .as_deref()
+            .is_some_and(|err| err.contains("peer sent no certificates")),
+        "{seen:?}"
     );
 
     // TLS 1.2 works with PKCS#1.
