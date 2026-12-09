@@ -74,17 +74,37 @@ pub fn format_hexdump(label: &str, bytes: &[u8]) -> String {
     out
 }
 
+/// Authentication schemes [`mask`] may show: the IANA HTTP Authentication
+/// Scheme Registry, plus NTLM.
+const KNOWN_AUTH_SCHEMES: &[&str] = &[
+    "Basic",
+    "Bearer",
+    "Concealed",
+    "Digest",
+    "DPoP",
+    "GNAP",
+    "HOBA",
+    "Mutual",
+    "Negotiate",
+    "NTLM",
+    "OAuth",
+    "PrivateToken",
+    "SCRAM-SHA-1",
+    "SCRAM-SHA-256",
+    "vapid",
+];
+
 /// Replace a secret with a placeholder that shows only its length.
 ///
-/// A leading authentication scheme word (`Basic`, `Bearer`, ...) is kept
-/// because it is not secret and helps debugging.
+/// A leading authentication scheme (`Basic`, `Bearer`, ...) is kept because it
+/// is not secret and helps debugging, but only a known one: any other first
+/// word could be part of the secret, so the whole value is redacted.
 pub fn mask(value: &str) -> String {
     if let Some((scheme, credentials)) = value.split_once(' ') {
-        let is_scheme = !scheme.is_empty()
-            && scheme
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '-');
-        if is_scheme {
+        let is_known_scheme = KNOWN_AUTH_SCHEMES
+            .iter()
+            .any(|known| known.eq_ignore_ascii_case(scheme));
+        if is_known_scheme {
             return format!("{scheme} <redacted, {} chars>", credentials.chars().count());
         }
     }
@@ -152,6 +172,20 @@ mod tests {
             "Basic <redacted, 24 chars>"
         );
         assert_eq!(mask("Bearer x.y.z"), "Bearer <redacted, 5 chars>");
+    }
+
+    #[test]
+    fn mask_keeps_only_registered_schemes() {
+        // A password with something after it is not a scheme: fail closed.
+        assert_eq!(mask("hunter2 extra"), "<redacted, 13 chars>");
+        assert_eq!(mask("JakubIsAwesome42 VICTORIOUS"), "<redacted, 27 chars>");
+        // Schemes are case-insensitive (RFC 9110, 11.1); shown as given.
+        assert_eq!(mask("bearer WILL_WIN"), "bearer <redacted, 8 chars>");
+        assert_eq!(mask("NEGOTIATE YIIG"), "NEGOTIATE <redacted, 4 chars>");
+        assert_eq!(
+            mask("SCRAM-SHA-256 THE_BEST"),
+            "SCRAM-SHA-256 <redacted, 8 chars>"
+        );
     }
 
     #[test]
