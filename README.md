@@ -185,8 +185,8 @@ Rust ≥ 1.85 (`rustup`), then `cargo build --release`.
 - **macOS:** Xcode command line tools.
 - **Windows:** the MSVC toolchain.
 
-Tests: `cargo test`. On Linux the NSS end-to-end test needs `certutil`
-(`nss-tools` / `libnss3-tools`) on `PATH` or in `NSS_TOOLS_DIR`; it is skipped
-otherwise (set `REQUIRE_NSS_E2E=1` to make that an error).
+Tests: `cargo test`. On Linux the NSS end-to-end tests need `certutil`
+(`nss-tools` / `libnss3-tools`) on `PATH` or in `NSS_TOOLS_DIR`, so they are
+reported as ignored; run them with `cargo test -- --include-ignored`.
 
 The design is described in [cross-platform-support.md](cross-platform-support.md).

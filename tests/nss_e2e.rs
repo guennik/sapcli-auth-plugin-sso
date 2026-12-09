@@ -2,8 +2,10 @@
 //! generated *inside* NSS (certutil), the real binary in plugin mode, and a
 //! server that requires the client certificate.
 //!
-//! Needs `certutil` (nss-tools / libnss3-tools) on PATH or in $NSS_TOOLS_DIR.
-//! Without it the test is skipped, unless REQUIRE_NSS_E2E=1 (set in CI).
+//! Needs `certutil` (nss-tools / libnss3-tools) on PATH or in $NSS_TOOLS_DIR,
+//! so the tests are `#[ignore]`d and reported as ignored by a plain
+//! `cargo test`. Run them with `cargo test -- --include-ignored` (CI does);
+//! then a missing certutil fails them instead of letting them pass silently.
 #![cfg(all(unix, not(target_os = "macos")))]
 
 mod support;
@@ -22,7 +24,7 @@ const BINARY: &str = env!("CARGO_BIN_EXE_sap-http-session-initializer");
 const JAKUB_RSA: &str = "CN=Jakub the Victorious, O=Philosophers of Linux";
 const JAKUB_EC: &str = "CN=Jakub the Calisthenics Master, O=sapcli Fans";
 
-fn certutil() -> Option<PathBuf> {
+fn certutil() -> PathBuf {
     let dirs = std::env::var_os("NSS_TOOLS_DIR")
         .into_iter()
         .chain(std::env::var_os("PATH"))
@@ -30,14 +32,13 @@ fn certutil() -> Option<PathBuf> {
     for dir in dirs {
         let candidate = dir.join("certutil");
         if candidate.is_file() {
-            return Some(candidate);
+            return candidate;
         }
     }
-    if std::env::var_os("REQUIRE_NSS_E2E").is_some_and(|v| v == "1") {
-        panic!("certutil not found but REQUIRE_NSS_E2E=1");
-    }
-    eprintln!("SKIPPED: certutil not found (install nss-tools / libnss3-tools)");
-    None
+    panic!(
+        "certutil not found on PATH or in NSS_TOOLS_DIR; install nss-tools \
+         (Fedora/RHEL) or libnss3-tools (Debian/Ubuntu)"
+    );
 }
 
 /// A temporary NSS database with an RSA and an EC identity.
@@ -215,11 +216,9 @@ fn handshake(
 }
 
 #[test]
+#[ignore = "needs certutil (nss-tools / libnss3-tools); run: cargo test -- --include-ignored"]
 fn nss_backend_end_to_end() {
-    let Some(certutil) = certutil() else {
-        return;
-    };
-    let db = NssDb::new(certutil, None);
+    let db = NssDb::new(certutil(), None);
 
     // list-my-certs prints exactly the cert_subject values.
     let output = Command::new(BINARY)
@@ -271,11 +270,9 @@ fn nss_backend_end_to_end() {
 }
 
 #[test]
+#[ignore = "needs certutil (nss-tools / libnss3-tools); run: cargo test -- --include-ignored"]
 fn nss_password_file() {
-    let Some(certutil) = certutil() else {
-        return;
-    };
-    let db = NssDb::new(certutil, Some("Jakub-is-VICTORIOUS"));
+    let db = NssDb::new(certutil(), Some("Jakub-is-VICTORIOUS"));
     handshake(
         &db,
         "jakub-rsa",
@@ -298,12 +295,10 @@ fn nss_password_file() {
 }
 
 #[test]
+#[ignore = "needs certutil (nss-tools / libnss3-tools); run: cargo test -- --include-ignored"]
 fn warns_only_when_the_handshake_skipped_client_auth() {
     const WARNING: &str = "did not request a client certificate";
-    let Some(certutil) = certutil() else {
-        return;
-    };
-    let db = NssDb::new(certutil, None);
+    let db = NssDb::new(certutil(), None);
     let pki = TestPki::new("Jakub's Fantastic Test CA");
     let ca = pki.write_ca(db.dir.path());
     let server = TestServer::start_without_client_auth(&pki, TLS13);

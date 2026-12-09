@@ -40,7 +40,6 @@ jobs:
         run: cargo clippy --all-targets -- -D warnings
 
       - name: Test
-        run: cargo test --all-targets
-        env:
-          # Fail instead of skipping the NSS end-to-end test if certutil is missing.
-          REQUIRE_NSS_E2E: ${{ runner.os == 'Linux' && '1' || '' }}
+        # --include-ignored runs the NSS end-to-end tests too (Linux only; they
+        # need certutil and fail without it).
+        run: cargo test --all-targets -- --include-ignored
